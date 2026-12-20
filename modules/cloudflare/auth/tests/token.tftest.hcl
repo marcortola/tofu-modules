@@ -91,7 +91,7 @@ run "scripts_and_routes_keep_their_v2_names_and_keys" {
   }
 
   assert {
-    condition     = [for binding in cloudflare_workers_script.auth_only_worker_script.bindings : "${binding.type}:${binding.name}"] == ["secret_text:shared_auth_user", "secret_text:shared_auth_password"]
-    error_message = "The basic-auth Workers must keep both credentials as secret_text bindings."
+    condition     = [for binding in cloudflare_workers_script.auth_only_worker_script.bindings : "${binding.type}:${binding.name}"] == ["secret_text:shared_auth_password", "secret_text:shared_auth_user"]
+    error_message = "The basic-auth Workers must keep both credentials as secret_text bindings, sorted by name."
   }
 }

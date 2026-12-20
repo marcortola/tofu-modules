@@ -30,7 +30,7 @@ resource "cloudflare_dns_record" "dns_record" {
   name     = local.record_names[each.key]
   content  = each.value.value
   type     = each.value.type
-  ttl      = coalesce(each.value.ttl, 1) # 1 is automatic, the TTL the move gives a record without one
+  ttl      = coalesce(each.value.ttl, 1) # v5 requires ttl; 1 (automatic) is what Cloudflare gives a record created without one
   proxied  = each.value.proxied
   priority = each.value.priority
 }

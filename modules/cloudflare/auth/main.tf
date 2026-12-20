@@ -18,17 +18,18 @@ data "cloudflare_zone" "zone" {
 locals {
   account_id = data.cloudflare_accounts.accounts.result[0].id
 
-  # Both secret bindings every basic-auth Worker reads.
+  # Both secret bindings every basic-auth Worker reads, sorted by name: the order v4 state holds them in, so
+  # upgrading a v2.0.0 Worker plans no bindings change.
   auth_bindings = [
-    {
-      name = "shared_auth_user"
-      type = "secret_text"
-      text = var.shared_auth_user
-    },
     {
       name = "shared_auth_password"
       type = "secret_text"
       text = var.shared_auth_password
+    },
+    {
+      name = "shared_auth_user"
+      type = "secret_text"
+      text = var.shared_auth_user
     },
   ]
 }

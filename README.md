@@ -809,9 +809,10 @@ The modules carry their own state across with `moved` blocks and the provider's 
 
 `cloudflare_workers_script`, `cloudflare_workers_route` (keyed by list index, as before) and `cloudflare_ruleset`
 keep their addresses, and the provider upgrades their state in place. The first v5 plan of a root therefore shows
-moves and in-place updates only: state-upgrade differences and the Worker scripts' re-upload. A replacement, a
-destroy, or a change to a DNS record's name, content, type or proxied flag is a defect; stop and report it. Once
-v5 has written a root's state, provider v4 can no longer read it.
+moves and in-place updates only: state-upgrade differences and the Worker scripts' re-upload. A record that sets
+no `ttl` now plans `ttl = 1` (automatic); where Cloudflare holds another TTL, the plan changes it in place, so set
+`ttl` to keep it. A replacement, a destroy, or a change to a DNS record's name, content, type or proxied flag is a
+defect; stop and report it. Once v5 has written a root's state, provider v4 can no longer read it.
 
 ---
 

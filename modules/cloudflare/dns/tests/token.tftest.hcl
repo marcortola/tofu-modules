@@ -85,7 +85,7 @@ run "ttl_defaults_to_automatic" {
 
   assert {
     condition     = cloudflare_dns_record.dns_record["unset"].ttl == 1
-    error_message = "An unset ttl must plan as 1 (automatic), the value the move gives it."
+    error_message = "An unset ttl must plan as 1 (automatic), since v5 requires one."
   }
 
   assert {
