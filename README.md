@@ -12,6 +12,7 @@ applies locally through [`tofu-local`](#tofu-local).
   `tests/*.tftest.hcl` files) mock their providers, so they need no credentials. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
 - Hetzner Cloud API token
+- Cloudflare provider v5 (`~> 5.30`) for the Cloudflare modules from v3.0.0; earlier versions need v4 ([Upgrading to v3.0.0](#upgrading-to-v300))
 - Cloudflare API token (for the Cloudflare modules): pass it as `token`, or leave `token` unset and export `CLOUDFLARE_API_TOKEN`, which the provider reads from the environment (v1.15.0 or later; older versions require `token`)
 - S3 credentials (for object storage module)
 
@@ -568,9 +569,11 @@ Record fields:
 
 - `value` (required): Record value
 - `type` (required): A, AAAA, CNAME, MX, TXT, etc.
-- `name` (optional): Subdomain, default "@" (root)
+- `name` (optional): `@` (the default) or the zone name for the apex, a short or multi-label name relative to the
+  zone (`www`, `_dmarc.mail`), or a fully qualified name under the zone (`app.example.com`). The module plans the
+  fully qualified name Cloudflare stores.
 - `proxied` (optional): Enable Cloudflare proxy
-- `ttl` (optional): Time-to-live
+- `ttl` (optional): Time-to-live in seconds, default `1` (automatic)
 - `priority` (optional): For MX/SRV records
 
 ---
@@ -782,6 +785,33 @@ Always pin to a specific version:
 ```hcl
 source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 ```
+
+---
+
+## Upgrading to v3.0.0
+
+v3.0.0 is a breaking release: the Cloudflare modules require the Cloudflare provider v5 (`~> 5.30`), and a root
+cannot run v4 and v5 side by side. Their inputs are unchanged, so a root that calls them changes:
+
+1. the module `ref` to `v3.0.0`;
+2. its own `cloudflare/cloudflare` constraint to `~> 5.30`, then `tofu init -upgrade` to refresh its lock file for the
+   platforms it already lists;
+3. its own Cloudflare resources and data sources, which it migrates to v5 itself, following Cloudflare's
+   [version 5 migration guide](https://registry.terraform.io/providers/cloudflare/cloudflare/latest/docs/guides/version-5-migration).
+
+The modules carry their own state across with `moved` blocks and the provider's state upgrades, and keep the
+`moved` blocks for every root still on v2:
+
+| Module                | v2 address (provider v4)                     | v3 address (provider v5)                         |
+|-----------------------|----------------------------------------------|--------------------------------------------------|
+| `cloudflare/dns`      | `cloudflare_record.dns_record`               | `cloudflare_dns_record.dns_record`               |
+| `cloudflare/redirect` | `cloudflare_record.redirect_placeholders`    | `cloudflare_dns_record.redirect_placeholders`    |
+
+`cloudflare_workers_script`, `cloudflare_workers_route` (keyed by list index, as before) and `cloudflare_ruleset`
+keep their addresses, and the provider upgrades their state in place. The first v5 plan of a root therefore shows
+moves and in-place updates only: state-upgrade differences and the Worker scripts' re-upload. A replacement, a
+destroy, or a change to a DNS record's name, content, type or proxied flag is a defect; stop and report it. Once
+v5 has written a root's state, provider v4 can no longer read it.
 
 ---
 
