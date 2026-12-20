@@ -1,9 +1,10 @@
 version: 2
 
-# Version updates arrive twice a year (1 January and 1 July) as grouped pull requests for a
-# human to review; nothing merges them automatically. Dependabot raises no security updates
-# for opentofu, and a GitHub Actions security update, if one appears, waits for a human like
-# every other update.
+# Version updates arrive as grouped pull requests for a human to review; nothing merges them
+# automatically. Provider updates arrive twice a year (1 January and 1 July); Dependabot
+# raises no security updates for opentofu. GitHub Actions updates arrive monthly: every action
+# is pinned to a full commit SHA, GitHub raises no Dependabot alerts or security updates for
+# SHA-pinned actions, so the monthly version update is how an action fix lands.
 #
 # Repository settings this relies on (Settings > Advanced Security > Dependabot): "Dependabot
 # alerts" and "Dependabot security updates" enabled, "Grouped security updates" disabled. This
@@ -38,7 +39,7 @@ updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
-      interval: semiannually
+      interval: monthly
     commit-message:
       prefix: chore(deps)
     groups:
