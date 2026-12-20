@@ -80,6 +80,15 @@ write_files:
       MaxAuthTries 3
       AllowAgentForwarding no
       AllowUsers kamal%{ if audit_ssh_public_key != null } audit%{ endif }
+  - path: /etc/docker/daemon.json
+    content: |
+      {
+        "log-driver": "json-file",
+        "log-opts": {
+          "max-size": "10m",
+          "max-file": "3"
+        }
+      }
 
 runcmd:
   - apt-get remove -y --purge snapd snap
