@@ -712,7 +712,7 @@ All servers are provisioned with cloud-init that:
 - Installs Docker, git, curl, htop, ntp
 - Enables unattended security upgrades
 - Disables IPv6
-- Rotates Docker container logs (see [Docker log rotation](#docker-log-rotation))
+- Sets default Docker container log rotation (see [Docker log rotation](#docker-log-rotation))
 
 **SSH connection:**
 
@@ -774,14 +774,17 @@ From v3.0.0, cloud-init writes `/etc/docker/daemon.json`:
 }
 ```
 
-Every container on the host then rotates its log at 10 MB and keeps three files, including
-containers Kamal does not start; Kamal's own per-container default is also `max-size 10m`.
+Containers that set no log options of their own then rotate their log at 10 MB and keep
+three files. Docker fills in only the options a container leaves unset, so a container's own
+log options win. Kamal's containers set only `max-size 10m` by default, so they now keep three
+files instead of the `json-file` driver's default of one.
 `write_files` runs in cloud-init's init stage, before the final stage installs `docker.io`,
 so the daemon reads the file on its first start.
 
 This only takes effect on newly created servers: `user_data` is in `ignore_changes`, so
 upgrading the module never touches existing servers. Write the same file on an existing
-server by hand and restart Docker; containers created before the restart keep their old
+server by hand and restart Docker. Restarting Docker stops every running container, and only
+those with a restart policy start again; containers created before the restart keep their old
 log settings until they are recreated.
 
 ---
