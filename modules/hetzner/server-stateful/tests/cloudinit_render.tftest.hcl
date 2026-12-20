@@ -25,18 +25,37 @@ variables {
   }
 }
 
-# cloudinit/testdata/shared-v1.10.0.golden is v1.10.0's shared.tpl rendered with the key above.
-run "audit_key_unset_renders_v1_10_0_text" {
+# cloudinit/testdata/shared-v3.0.0.golden is v3.0.0's shared.tpl rendered with the key above.
+run "audit_key_unset_renders_v3_0_0_text" {
   command = plan
 
   assert {
-    condition     = local.shared_cloud_config == file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden")
-    error_message = "Without audit_ssh_public_key the shared cloud-init must be byte-identical to v1.10.0's."
+    condition     = local.shared_cloud_config == file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")
+    error_message = "Without audit_ssh_public_key the shared cloud-init must be byte-identical to v3.0.0's."
   }
 
   assert {
     condition     = data.cloudinit_config.data_cloudinit_config_server.part[0].content == local.shared_cloud_config
     error_message = "The first cloud-config part must carry the rendered shared template."
+  }
+
+  # Docker rotates json-file logs at 10 MB, three files per container. With no `defer` key,
+  # write_files writes the file in cloud-init's init stage, before the final stage installs
+  # docker.io and its first dockerd start reads it.
+  assert {
+    condition     = yamldecode(local.shared_cloud_config).write_files[3].path == "/etc/docker/daemon.json" && keys(yamldecode(local.shared_cloud_config).write_files[3]) == ["content", "path"]
+    error_message = "write_files must end with /etc/docker/daemon.json, written without defer."
+  }
+
+  assert {
+    condition = jsondecode(yamldecode(local.shared_cloud_config).write_files[3].content) == {
+      "log-driver" = "json-file"
+      "log-opts" = {
+        "max-size" = "10m"
+        "max-file" = "3"
+      }
+    }
+    error_message = "daemon.json must set the json-file log driver with max-size 10m and max-file 3."
   }
 }
 
@@ -47,11 +66,11 @@ run "audit_key_set_renders_locked_audit_user" {
     audit_ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAuditKeyOnly audit@example"
   }
 
-  # The only differences from v1.10.0 are the audit user and the AllowUsers line.
+  # The only differences from the golden are the audit user and the AllowUsers line.
   assert {
     condition = local.shared_cloud_config == replace(
       replace(
-        file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden"),
+        file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden"),
         "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test\n\npackages:",
         join("\n", [
           "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test",
@@ -67,7 +86,7 @@ run "audit_key_set_renders_locked_audit_user" {
       "      AllowUsers kamal\n",
       "      AllowUsers kamal audit\n"
     )
-    error_message = "With audit_ssh_public_key set, only the audit user and 'AllowUsers kamal audit' may be added to the v1.10.0 text."
+    error_message = "With audit_ssh_public_key set, only the audit user and 'AllowUsers kamal audit' may be added to the v3.0.0 text."
   }
 
   # The parsed user has no groups and no sudo, and its only key carries the forced command.
@@ -91,6 +110,25 @@ run "audit_key_set_renders_locked_audit_user" {
   assert {
     condition     = strcontains(yamldecode(local.shared_cloud_config).write_files[2].content, "\nAllowUsers kamal audit\n")
     error_message = "sshd_config must allow both kamal and audit."
+  }
+
+  # Docker rotates json-file logs at 10 MB, three files per container. With no `defer` key,
+  # write_files writes the file in cloud-init's init stage, before the final stage installs
+  # docker.io and its first dockerd start reads it.
+  assert {
+    condition     = yamldecode(local.shared_cloud_config).write_files[3].path == "/etc/docker/daemon.json" && keys(yamldecode(local.shared_cloud_config).write_files[3]) == ["content", "path"]
+    error_message = "write_files must end with /etc/docker/daemon.json, written without defer."
+  }
+
+  assert {
+    condition = jsondecode(yamldecode(local.shared_cloud_config).write_files[3].content) == {
+      "log-driver" = "json-file"
+      "log-opts" = {
+        "max-size" = "10m"
+        "max-file" = "3"
+      }
+    }
+    error_message = "daemon.json must set the json-file log driver with max-size 10m and max-file 3."
   }
 }
 
@@ -182,7 +220,7 @@ run "extra_keys_one_key_renders_after_ssh_key_resource_key" {
 
   assert {
     condition = local.shared_cloud_config == replace(
-      file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden"),
+      file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden"),
       "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test\n",
       join("\n", [
         "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test",
@@ -225,7 +263,7 @@ run "extra_keys_two_keys_render_in_list_order" {
 
   assert {
     condition = local.shared_cloud_config == replace(
-      file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden"),
+      file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden"),
       "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test\n",
       join("\n", [
         "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test",
@@ -258,7 +296,7 @@ run "extra_keys_with_audit_key_render_both" {
   assert {
     condition = local.shared_cloud_config == replace(
       replace(
-        file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden"),
+        file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden"),
         "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test\n\npackages:",
         join("\n", [
           "      - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKeyOnly test",
@@ -313,7 +351,7 @@ run "extra_key_comment_with_quote_and_hash_stays_verbatim" {
 }
 
 # nullable = false turns an explicit null into the default empty list.
-run "extra_keys_null_renders_v1_10_0_text" {
+run "extra_keys_null_renders_v3_0_0_text" {
   command = plan
 
   variables {
@@ -321,7 +359,7 @@ run "extra_keys_null_renders_v1_10_0_text" {
   }
 
   assert {
-    condition     = local.shared_cloud_config == file("${path.module}/../../../cloudinit/testdata/shared-v1.10.0.golden")
+    condition     = local.shared_cloud_config == file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")
     error_message = "A null additional_ssh_authorized_keys must render the same text as the empty list."
   }
 }

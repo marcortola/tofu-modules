@@ -319,6 +319,9 @@ module "database" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- Cloud-init writes `/etc/docker/daemon.json` with json-file log rotation (v3.0.0 or later;
+  see [Docker log rotation](#docker-log-rotation)); it only reaches newly created servers,
+  since `user_data` is in `ignore_changes`
 - `ssh_key_resource` only takes effect on newly created servers, both as the server's
   Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
@@ -431,6 +434,9 @@ module "worker" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- Cloud-init writes `/etc/docker/daemon.json` with json-file log rotation (v3.0.0 or later;
+  see [Docker log rotation](#docker-log-rotation)); it only reaches newly created servers,
+  since `user_data` is in `ignore_changes`
 - `ssh_key_resource` only takes effect on newly created servers, both as the server's
   Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
@@ -706,6 +712,7 @@ All servers are provisioned with cloud-init that:
 - Installs Docker, git, curl, htop, ntp
 - Enables unattended security upgrades
 - Disables IPv6
+- Sets default Docker container log rotation (see [Docker log rotation](#docker-log-rotation))
 
 **SSH connection:**
 
@@ -751,8 +758,34 @@ installer runs, every `audit` login fails closed because the forced command does
 
 Like the rest of cloud-init, this only takes effect on newly created servers: `user_data`
 is in `ignore_changes`, so setting or changing the key never touches existing servers.
-With the variable unset and `additional_ssh_authorized_keys` empty, the rendered cloud-init
-is byte-identical to v1.10.0's.
+With the variable unset, cloud-init adds no `audit` user and keeps `AllowUsers kamal`.
+
+### Docker log rotation
+
+From v3.0.0, cloud-init writes `/etc/docker/daemon.json`:
+
+```json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+```
+
+Containers that set no log options of their own then rotate their log at 10 MB and keep
+three files. Docker fills in only the options a container leaves unset, so a container's own
+log options win. Kamal's containers set only `max-size 10m` by default, so they now keep three
+files instead of the `json-file` driver's default of one.
+`write_files` runs in cloud-init's init stage, before the final stage installs `docker.io`,
+so the daemon reads the file on its first start.
+
+This only takes effect on newly created servers: `user_data` is in `ignore_changes`, so
+upgrading the module never touches existing servers. Write the same file on an existing
+server by hand and restart Docker. Restarting Docker stops every running container, and only
+those with a restart policy start again; containers created before the restart keep their old
+log settings until they are recreated.
 
 ---
 

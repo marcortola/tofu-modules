@@ -65,7 +65,7 @@ variable "enable_backups" {
 }
 
 variable "audit_ssh_public_key" {
-  description = "Optional SSH public key for an `audit` account created by cloud-init: password locked, shell /bin/sh, no supplementary groups or sudo, and the key restricted to the forced command /usr/local/bin/infra-audit-dispatch, which the consumer installs. When set, sshd also allows `audit` (AllowUsers kamal audit). One line starting with `ssh-` and no trailing newline (wrap file() in trimspace()). Applies only on fresh hosts (user_data is in ignore_changes). Null renders the same cloud-init as before."
+  description = "Optional SSH public key for an `audit` account created by cloud-init: password locked, shell /bin/sh, no supplementary groups or sudo, and the key restricted to the forced command /usr/local/bin/infra-audit-dispatch, which the consumer installs. When set, sshd also allows `audit` (AllowUsers kamal audit). One line starting with `ssh-` and no trailing newline (wrap file() in trimspace()). Applies only on fresh hosts (user_data is in ignore_changes). Null adds nothing to the cloud-init."
   type        = string
   default     = null
 
@@ -76,7 +76,7 @@ variable "audit_ssh_public_key" {
 }
 
 variable "additional_ssh_authorized_keys" {
-  description = "Optional extra SSH public keys for the `kamal` user, written by cloud-init after ssh_key_resource's key in list order (for example a personal key next to a CI-only ssh_key_resource). Each entry is one line starting with `ssh-` and no trailing newline (wrap file() in trimspace()). Applies only on fresh hosts (user_data is in ignore_changes): it never changes existing servers or the server's hcloud ssh_keys. An empty list renders the same cloud-init as before."
+  description = "Optional extra SSH public keys for the `kamal` user, written by cloud-init after ssh_key_resource's key in list order (for example a personal key next to a CI-only ssh_key_resource). Each entry is one line starting with `ssh-` and no trailing newline (wrap file() in trimspace()). Applies only on fresh hosts (user_data is in ignore_changes): it never changes existing servers or the server's hcloud ssh_keys. An empty list adds nothing to the cloud-init."
   type        = list(string)
   default     = []
   nullable    = false
