@@ -12,6 +12,7 @@ applies locally through [`tofu-local`](#tofu-local).
   `tests/*.tftest.hcl` files) mock their providers, so they need no credentials. The
   `cloudflare/auth` Worker tests need Node 22 or later (`node --test 'modules/cloudflare/auth/**/*.test.js'`).
 - Hetzner Cloud API token
+- Cloudflare provider v5 (`~> 5.30`) for the Cloudflare modules from v3.0.0; earlier versions need v4 ([Upgrading to v3.0.0](#upgrading-to-v300))
 - Cloudflare API token (for the Cloudflare modules): pass it as `token`, or leave `token` unset and export `CLOUDFLARE_API_TOKEN`, which the provider reads from the environment (v1.15.0 or later; older versions require `token`)
 - S3 credentials (for object storage module)
 
@@ -319,6 +320,9 @@ module "database" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- Cloud-init writes `/etc/docker/daemon.json` with json-file log rotation (v3.0.0 or later;
+  see [Docker log rotation](#docker-log-rotation)); it only reaches newly created servers,
+  since `user_data` is in `ignore_changes`
 - `ssh_key_resource` only takes effect on newly created servers, both as the server's
   Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
@@ -431,6 +435,9 @@ module "worker" {
 - `additional_ssh_authorized_keys` adds keys for `kamal` after `ssh_key_resource`'s key
   through cloud-init only (see [Extra kamal keys](#extra-kamal-keys)); it only affects
   newly created servers, since `user_data` is in `ignore_changes`
+- Cloud-init writes `/etc/docker/daemon.json` with json-file log rotation (v3.0.0 or later;
+  see [Docker log rotation](#docker-log-rotation)); it only reaches newly created servers,
+  since `user_data` is in `ignore_changes`
 - `ssh_key_resource` only takes effect on newly created servers, both as the server's
   Hetzner `ssh_keys` entry (root's key; root cannot log in) and as `kamal`'s cloud-init key.
   `ssh_keys` is in `ignore_changes` (v1.15.0 or later) because the Hetzner API does not
@@ -568,9 +575,11 @@ Record fields:
 
 - `value` (required): Record value
 - `type` (required): A, AAAA, CNAME, MX, TXT, etc.
-- `name` (optional): Subdomain, default "@" (root)
+- `name` (optional): `@` (the default) or the zone name for the apex, a short or multi-label name relative to the
+  zone (`www`, `_dmarc.mail`), or a fully qualified name under the zone (`app.example.com`). The module plans the
+  fully qualified name Cloudflare stores.
 - `proxied` (optional): Enable Cloudflare proxy
-- `ttl` (optional): Time-to-live
+- `ttl` (optional): Time-to-live in seconds, default `1` (automatic)
 - `priority` (optional): For MX/SRV records
 
 ---
@@ -706,6 +715,7 @@ All servers are provisioned with cloud-init that:
 - Installs Docker, git, curl, htop, ntp
 - Enables unattended security upgrades
 - Disables IPv6
+- Sets default Docker container log rotation (see [Docker log rotation](#docker-log-rotation))
 
 **SSH connection:**
 
@@ -751,8 +761,34 @@ installer runs, every `audit` login fails closed because the forced command does
 
 Like the rest of cloud-init, this only takes effect on newly created servers: `user_data`
 is in `ignore_changes`, so setting or changing the key never touches existing servers.
-With the variable unset and `additional_ssh_authorized_keys` empty, the rendered cloud-init
-is byte-identical to v1.10.0's.
+With the variable unset, cloud-init adds no `audit` user and keeps `AllowUsers kamal`.
+
+### Docker log rotation
+
+From v3.0.0, cloud-init writes `/etc/docker/daemon.json`:
+
+```json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+```
+
+Containers that set no log options of their own then rotate their log at 10 MB and keep
+three files. Docker fills in only the options a container leaves unset, so a container's own
+log options win. Kamal's containers set only `max-size 10m` by default, so they now keep three
+files instead of the `json-file` driver's default of one.
+`write_files` runs in cloud-init's init stage, before the final stage installs `docker.io`,
+so the daemon reads the file on its first start.
+
+This only takes effect on newly created servers: `user_data` is in `ignore_changes`, so
+upgrading the module never touches existing servers. Write the same file on an existing
+server by hand and restart Docker. Restarting Docker stops every running container, and only
+those with a restart policy start again; containers created before the restart keep their old
+log settings until they are recreated.
 
 ---
 
@@ -782,6 +818,34 @@ Always pin to a specific version:
 ```hcl
 source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/network?ref=v1.0.0"
 ```
+
+---
+
+## Upgrading to v3.0.0
+
+v3.0.0 is a breaking release: the Cloudflare modules require the Cloudflare provider v5 (`~> 5.30`), and a root
+cannot run v4 and v5 side by side. Their inputs are unchanged, so a root that calls them changes:
+
+1. the module `ref` to `v3.0.0`;
+2. its own `cloudflare/cloudflare` constraint to `~> 5.30`, then `tofu init -upgrade` to refresh its lock file for the
+   platforms it already lists;
+3. its own Cloudflare resources and data sources, which it migrates to v5 itself, following Cloudflare's
+   [version 5 migration guide](https://registry.terraform.io/providers/cloudflare/cloudflare/latest/docs/guides/version-5-migration).
+
+The modules carry their own state across with `moved` blocks and the provider's state upgrades, and keep the
+`moved` blocks for every root still on v2:
+
+| Module                | v2 address (provider v4)                     | v3 address (provider v5)                         |
+|-----------------------|----------------------------------------------|--------------------------------------------------|
+| `cloudflare/dns`      | `cloudflare_record.dns_record`               | `cloudflare_dns_record.dns_record`               |
+| `cloudflare/redirect` | `cloudflare_record.redirect_placeholders`    | `cloudflare_dns_record.redirect_placeholders`    |
+
+`cloudflare_workers_script`, `cloudflare_workers_route` (keyed by list index, as before) and `cloudflare_ruleset`
+keep their addresses, and the provider upgrades their state in place. The first v5 plan of a root therefore shows
+moves and in-place updates only: state-upgrade differences and the Worker scripts' re-upload. A record that sets
+no `ttl` now plans `ttl = 1` (automatic); where Cloudflare holds another TTL, the plan changes it in place, so set
+`ttl` to keep it. A replacement, a destroy, or a change to a DNS record's name, content, type or proxied flag is a
+defect; stop and report it. Once v5 has written a root's state, provider v4 can no longer read it.
 
 ---
 
