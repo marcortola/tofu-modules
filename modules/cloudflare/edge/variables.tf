@@ -1,0 +1,136 @@
+variable "token" {
+  description = "Cloudflare API token. Leave null to have the provider read CLOUDFLARE_API_TOKEN from the environment."
+  type        = string
+  default     = null
+  sensitive   = true
+}
+
+variable "name" {
+  description = "Name to be used on all the resources as identifier"
+  type        = string
+}
+
+variable "zone" {
+  description = "Name of the zone the edge settings apply to (e.g. example.com)"
+  type        = string
+}
+
+variable "hostnames" {
+  description = "Hostnames every custom rule is limited to. Empty (the default) applies the custom rules to every hostname of the zone. The managed ruleset and the bot settings always cover the whole zone."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for host in var.hostnames : can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$", host))])
+    error_message = "Each hostname must be a lower-case host name such as app.example.com."
+  }
+}
+
+variable "allowed_countries" {
+  description = "ISO 3166-1 alpha-2 codes of the countries allowed to reach the hostnames (e.g. [\"ES\", \"PT\"]). Every other country is blocked, except the ACME HTTP-01 challenge path. Empty (the default) adds no country rule."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for country in var.allowed_countries : can(regex("^[A-Z]{2}$", country))])
+    error_message = "Each country must be a two-letter upper-case ISO 3166-1 alpha-2 code such as ES."
+  }
+}
+
+variable "block_verified_bots" {
+  description = "Block Cloudflare's verified bots (cf.client.bot), search engines among them, on the hostnames, except the ACME HTTP-01 challenge path."
+  type        = bool
+  default     = true
+}
+
+variable "request_rules" {
+  description = "Rules that block requests by method and path, one custom rule each (ref request_<key>, so a key is lower-case letters, digits and underscores). A request matches when its method is not in allowed_methods, or its path, compared in lowercase, equals one of blocked_paths or starts with one of blocked_path_prefixes. hostnames narrows a rule to some of the module's hostnames."
+  type = map(object({
+    allowed_methods       = optional(list(string), [])
+    blocked_paths         = optional(list(string), [])
+    blocked_path_prefixes = optional(list(string), [])
+    hostnames             = optional(list(string))
+  }))
+  default = {}
+
+  validation {
+    condition     = alltrue([for key in keys(var.request_rules) : can(regex("^[a-z0-9_]+$", key))])
+    error_message = "Each request rule key must be lower-case letters, digits and underscores, since it names the rule's ref."
+  }
+
+  validation {
+    condition = alltrue([
+      for rule in values(var.request_rules) :
+      length(rule.allowed_methods) + length(rule.blocked_paths) + length(rule.blocked_path_prefixes) > 0
+    ])
+    error_message = "Each request rule needs allowed_methods, blocked_paths or blocked_path_prefixes."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for rule in values(var.request_rules) : [for method in rule.allowed_methods : can(regex("^[A-Z]+$", method))]
+    ]))
+    error_message = "Each allowed method must be an upper-case HTTP method such as GET."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for rule in values(var.request_rules) : [
+        for path in concat(rule.blocked_paths, rule.blocked_path_prefixes) : startswith(path, "/") && path == lower(path)
+      ]
+    ]))
+    error_message = "Each blocked path and prefix must start with / and be lower case, since paths are compared in lowercase."
+  }
+
+  validation {
+    condition = alltrue([
+      for rule in values(var.request_rules) : rule.hostnames == null ? true : (
+        length(rule.hostnames) > 0 && alltrue([
+          for host in rule.hostnames : length(var.hostnames) == 0 ?
+          can(regex("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$", host)) : contains(var.hostnames, host)
+        ])
+      )
+    ])
+    error_message = "A request rule's hostnames must be a non-empty list of lower-case host names, each one of the module's hostnames when those are set."
+  }
+
+  # A Free zone runs at most 5 custom rules.
+  validation {
+    condition     = (length(var.allowed_countries) > 0 ? 1 : 0) + (var.block_verified_bots ? 1 : 0) + length(var.request_rules) <= 5
+    error_message = "The custom rules (the country rule, the verified-bot rule and one per request rule) exceed the Free plan's 5."
+  }
+}
+
+variable "managed_ruleset_id" {
+  description = "Id of the managed ruleset to run on the zone. The default is the Cloudflare Free Managed Ruleset, the one a Free zone can run; a paid plan can pass another, such as the Cloudflare Managed Ruleset."
+  type        = string
+  default     = "77454fe2d30c4220b5701f6fdfb893ba"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{32}$", var.managed_ruleset_id))
+    error_message = "managed_ruleset_id must be a 32-character hexadecimal ruleset id."
+  }
+}
+
+variable "ai_bots_protection" {
+  description = "Cloudflare's rule against AI scrapers and crawlers: block, disabled or only_on_ad_pages."
+  type        = string
+  default     = "block"
+
+  validation {
+    condition     = contains(["block", "disabled", "only_on_ad_pages"], var.ai_bots_protection)
+    error_message = "ai_bots_protection must be block, disabled or only_on_ad_pages."
+  }
+}
+
+variable "fight_mode" {
+  description = "Bot Fight Mode. Off by default: no rule can skip it, and it challenges scripted API clients."
+  type        = bool
+  default     = false
+}
+
+variable "manage_ssl" {
+  description = "Set the zone's SSL mode to Full (strict). Turn it off for a zone whose SSL setting another root manages."
+  type        = bool
+  default     = true
+}

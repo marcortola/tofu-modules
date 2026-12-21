@@ -17,7 +17,7 @@ backend and `tofu-local`.
 
 ## Hardening playbook
 
-The server modules implement version 5.3.0 of the infrastructure hardening playbook
+The server modules implement version 5.4.0 of the infrastructure hardening playbook
 (`marcortola/boilerplates`, `saas/infrastructure/docs/hardening-playbook.md`).
 
 ## Inputs and behaviour
