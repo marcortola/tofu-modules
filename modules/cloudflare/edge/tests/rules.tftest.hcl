@@ -1,7 +1,6 @@
 # Tests the custom rules' exact expressions, with and without a hostname scope and with the
-# ACME HTTP-01 exception on the country and bot rules, that no custom entrypoint is planned
-# while no rule applies, and the managed ruleset's execute rule. Needs OpenTofu 1.8+ for
-# mock_provider.
+# ACME HTTP-01 exception on every rule, that the defaults plan no verified-bot rule and no custom
+# entrypoint, and the managed ruleset's execute rule. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
@@ -22,7 +21,8 @@ run "rules_cover_every_hostname_without_a_scope" {
   command = plan
 
   variables {
-    allowed_countries = ["ES", "PT"]
+    allowed_countries   = ["ES", "PT"]
+    block_verified_bots = true
     request_rules = {
       surface = {
         allowed_methods       = ["GET", "HEAD", "POST"]
@@ -36,9 +36,9 @@ run "rules_cover_every_hostname_without_a_scope" {
     condition = [for rule in cloudflare_ruleset.custom[0].rules : [rule.ref, rule.action, rule.expression]] == [
       ["allowed_countries", "block", "not ip.src.country in {\"ES\" \"PT\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "block", "cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
-      ["request_surface", "block", "(not http.request.method in {\"GET\" \"HEAD\" \"POST\"} or lower(http.request.uri.path) in {\"/metrics\" \"/metrics/\"} or starts_with(lower(http.request.uri.path), \"/admin/\") or starts_with(lower(http.request.uri.path), \"/internal/\"))"],
+      ["request_surface", "block", "(not http.request.method in {\"GET\" \"HEAD\" \"POST\"} or lower(http.request.uri.path) in {\"/metrics\" \"/metrics/\"} or starts_with(lower(http.request.uri.path), \"/admin/\") or starts_with(lower(http.request.uri.path), \"/internal/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
     ]
-    error_message = "Without hostnames, each rule must match every hostname, the country and bot rules sparing the ACME challenge."
+    error_message = "Without hostnames, each rule must match every hostname and spare the ACME challenge."
   }
 
   assert {
@@ -51,8 +51,9 @@ run "rules_are_limited_to_the_hostnames_scope" {
   command = plan
 
   variables {
-    hostnames         = ["app.example.com", "api.example.com"]
-    allowed_countries = ["ES"]
+    hostnames           = ["app.example.com", "api.example.com"]
+    allowed_countries   = ["ES"]
+    block_verified_bots = true
     request_rules = {
       api = {
         allowed_methods = ["GET", "POST"]
@@ -68,8 +69,8 @@ run "rules_are_limited_to_the_hostnames_scope" {
     condition = [for rule in cloudflare_ruleset.custom[0].rules : [rule.ref, rule.expression]] == [
       ["allowed_countries", "http.host in {\"app.example.com\" \"api.example.com\"} and not ip.src.country in {\"ES\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "http.host in {\"app.example.com\" \"api.example.com\"} and cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
-      ["request_api", "http.host in {\"api.example.com\"} and (not http.request.method in {\"GET\" \"POST\"})"],
-      ["request_app", "http.host in {\"app.example.com\" \"api.example.com\"} and (starts_with(lower(http.request.uri.path), \"/admin/\"))"],
+      ["request_api", "http.host in {\"api.example.com\"} and (not http.request.method in {\"GET\" \"POST\"}) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+      ["request_app", "http.host in {\"app.example.com\" \"api.example.com\"} and (starts_with(lower(http.request.uri.path), \"/admin/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
     ]
     error_message = "With hostnames, every rule must be limited to them, and a request rule's own hostnames must narrow it further."
   }
@@ -78,22 +79,22 @@ run "rules_are_limited_to_the_hostnames_scope" {
 run "no_countries_adds_no_country_rule" {
   command = plan
 
+  variables {
+    block_verified_bots = true
+  }
+
   assert {
     condition     = [for rule in cloudflare_ruleset.custom[0].rules : rule.ref] == ["verified_bots"]
     error_message = "An empty allowed_countries must add no country rule."
   }
 }
 
-run "no_rule_plans_no_custom_entrypoint" {
+run "defaults_plan_no_verified_bot_rule_and_no_custom_entrypoint" {
   command = plan
 
-  variables {
-    block_verified_bots = false
-  }
-
   assert {
-    condition     = length(cloudflare_ruleset.custom) == 0 && output.custom_ruleset_id == null
-    error_message = "With no custom rule to render, the module must plan no custom entrypoint."
+    condition     = length(cloudflare_ruleset.custom) == 0 && output.custom_entrypoint_id == null
+    error_message = "The defaults must plan no verified-bot rule and, with no custom rule to render, no custom entrypoint."
   }
 }
 

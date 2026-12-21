@@ -38,9 +38,9 @@ variable "allowed_countries" {
 }
 
 variable "block_verified_bots" {
-  description = "Block Cloudflare's verified bots (cf.client.bot), search engines among them, on the hostnames, except the ACME HTTP-01 challenge path."
+  description = "Block Cloudflare's verified bots (cf.client.bot) on the hostnames, except the ACME HTTP-01 challenge path. Off by default, since the rule also blocks search engine crawlers, link previews, uptime monitors and webhook senders that Cloudflare lists as verified bots."
   type        = bool
-  default     = true
+  default     = false
 }
 
 variable "request_rules" {
@@ -76,10 +76,11 @@ variable "request_rules" {
   validation {
     condition = alltrue(flatten([
       for rule in values(var.request_rules) : [
-        for path in concat(rule.blocked_paths, rule.blocked_path_prefixes) : startswith(path, "/") && path == lower(path)
+        for path in concat(rule.blocked_paths, rule.blocked_path_prefixes) :
+        startswith(path, "/") && path == lower(path) && !can(regex("[&<>\"\\\\]", path))
       ]
     ]))
-    error_message = "Each blocked path and prefix must start with / and be lower case, since paths are compared in lowercase."
+    error_message = "Each blocked path and prefix must start with /, be lower case, since paths are compared in lowercase, and hold none of &, <, >, \" and \\, which the rule's string would escape."
   }
 
   validation {

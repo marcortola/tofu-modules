@@ -9,8 +9,9 @@ data "cloudflare_zone" "zone" {
 }
 
 locals {
-  # Let's Encrypt validates HTTP-01 from several countries and may one day be listed as a
-  # verified bot, so the country and bot rules leave the challenge path open.
+  # Let's Encrypt validates HTTP-01 from several countries, may one day be listed as a verified
+  # bot, and can reach a path or method a request rule blocks, so every custom rule leaves the
+  # challenge path open.
   acme_challenge_path = "/.well-known/acme-challenge/"
   acme_exception = format(
     "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
@@ -75,8 +76,8 @@ locals {
   request_rules = [
     for key, parts in local.request_rule_parts : {
       ref         = "request_${key}"
-      description = "Block the methods and paths of request rule ${key}"
-      expression  = "${parts.host_condition}(${join(" or ", parts.conditions)})"
+      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge"
+      expression  = "${parts.host_condition}(${join(" or ", parts.conditions)}) and ${local.acme_exception}"
       action      = "block"
       enabled     = true
     }

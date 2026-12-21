@@ -709,8 +709,8 @@ Rule fields:
 ### cloudflare/edge
 
 A zone's edge protection (v3.1.0 or later): the Cloudflare Free Managed Ruleset, up to five custom
-WAF rules (a country allow-list, a block on verified bots, and method and path rules), the zone's
-bot settings, and the SSL mode Full (strict).
+WAF rules (a country allow-list, an optional block on verified bots, and method and path rules), the
+zone's bot settings, and the SSL mode Full (strict).
 
 ```hcl
 module "edge" {
@@ -739,7 +739,7 @@ module "edge" {
 | `name`                | yes      | -         | Resource identifier, starts the rulesets' names  |
 | `hostnames`           | no       | `[]`      | Hosts the custom rules cover; `[]` is every host |
 | `allowed_countries`   | no       | `[]`      | ISO codes allowed; `[]` adds no country rule     |
-| `block_verified_bots` | no       | `true`    | Block Cloudflare's verified bots                 |
+| `block_verified_bots` | no       | `false`   | Block verified bots, search crawlers among them  |
 | `request_rules`       | no       | `{}`      | Method and path rules, one custom rule each      |
 | `managed_ruleset_id`  | no       | Free      | Managed ruleset id; default: the Free one        |
 | `ai_bots_protection`  | no       | `"block"` | `block`, `disabled` or `only_on_ad_pages`        |
@@ -747,7 +747,8 @@ module "edge" {
 | `manage_ssl`          | no       | `true`    | Set the zone's SSL mode to Full (strict)         |
 
 Request rule fields, each rule needing at least one of the first three. A rule's key (lower-case
-letters, digits and underscores) names its ref, `request_<key>`.
+letters, digits and underscores) names its ref, `request_<key>`. Paths start with `/`, are lower
+case and hold none of `&`, `<`, `>`, `"` and `\`.
 
 - `allowed_methods` (optional): block every method not in this list (upper case, e.g. `GET`)
 - `blocked_paths` (optional): block these exact paths, compared in lowercase; a path with and
@@ -757,10 +758,10 @@ letters, digits and underscores) names its ref, `request_<key>`.
 - `hostnames` (optional): the hosts this rule covers instead of the module's `hostnames`, each one
   of them when those are set
 
-| Output               | Description                                       |
-|----------------------|---------------------------------------------------|
-| `custom_ruleset_id`  | Custom entrypoint id; `null` without custom rules |
-| `managed_ruleset_id` | Managed entrypoint id                             |
+| Output                  | Description                                       |
+|-------------------------|---------------------------------------------------|
+| `custom_entrypoint_id`  | Custom entrypoint id; `null` without custom rules |
+| `managed_entrypoint_id` | Managed entrypoint id                             |
 
 **Notes:**
 
@@ -768,14 +769,20 @@ letters, digits and underscores) names its ref, `request_<key>`.
   1. `allowed_countries`: blocks every country outside `allowed_countries`, except the ACME HTTP-01
      challenge path (`/.well-known/acme-challenge/`), since Let's Encrypt validates from several
      countries.
-  2. `verified_bots`: blocks Cloudflare's verified bots (`cf.client.bot`), search engines among
-     them, except the ACME challenge path, in case a CA's validator is ever listed as one.
+  2. `verified_bots`, only with `block_verified_bots` on: blocks Cloudflare's verified bots
+     (`cf.client.bot`), which include search engine crawlers, link previews, uptime monitors and
+     webhook senders, except the ACME challenge path, in case a CA's validator is ever listed as
+     one.
   3. `request_<key>`, one per `request_rules` entry in key order: blocks a request whose method is
      outside `allowed_methods`, or whose lowercase path is in `blocked_paths` or starts with one of
-     `blocked_path_prefixes`.
+     `blocked_path_prefixes`, except the ACME challenge path, so an HTTP-01 renewal still reaches
+     the origin.
 
   With `hostnames` set, every custom rule is limited to those hostnames (`http.host in {...}`). With
   no custom rule to render, the module creates no custom entrypoint.
+- Call the module once per zone: a second call against the same `zone` fails on the entrypoints,
+  and both calls would write the zone's single bot settings resource. Use
+  `request_rules[*].hostnames` for rules that differ per host.
 - A Free zone runs at most five custom rules and no regular expressions. The inputs are rejected
   when the country rule, the bot rule and the request rules add up to more than five.
 - The managed ruleset runs on every request of the zone, whatever `hostnames` holds. A paid plan can
@@ -786,12 +793,12 @@ letters, digits and underscores) names its ref, `request_<key>`.
   (a 404 means none):
   `GET /zones/<zone id>/rulesets/phases/http_request_firewall_custom/entrypoint` and
   `GET /zones/<zone id>/rulesets/phases/http_request_firewall_managed/entrypoint`. Import one that
-  exists with an `import` block, `to = module.<name>.cloudflare_ruleset.custom[0]`
-  or `to = module.<name>.cloudflare_ruleset.managed`, `id = "zones/<zone id>/<ruleset id>"`. The
-  module then owns every rule of that phase. The rulesets are named `<name> firewall custom` and
-  `<name> firewall managed`, and the provider replaces a ruleset whose name changes: an imported
-  entrypoint with another name is deleted and created again on the first apply, which leaves its
-  phase without rules for that moment.
+  exists with an `import` block, `to = module.edge.cloudflare_ruleset.custom[0]` or
+  `to = module.edge.cloudflare_ruleset.managed` (`edge` being the example's module label),
+  `id = "zones/<zone id>/<ruleset id>"`. The module then owns every rule of that phase. The
+  rulesets are named `<name> firewall custom` and `<name> firewall managed`, and the provider
+  replaces a ruleset whose name changes: an imported entrypoint with another name is deleted and
+  created again on the first apply, which leaves its phase without rules for that moment.
 - Bot settings: `ai_bots_protection` (Cloudflare's rule against AI scrapers and crawlers) and
   `fight_mode` (Bot Fight Mode) apply to the whole zone. Bot Fight Mode is off by default: no rule
   can skip it, and it challenges scripted API clients. The settings the dashboard owns, such as
