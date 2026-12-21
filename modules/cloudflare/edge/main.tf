@@ -1,0 +1,164 @@
+provider "cloudflare" {
+  api_token = var.token
+}
+
+data "cloudflare_zone" "zone" {
+  filter = {
+    name = var.zone
+  }
+}
+
+locals {
+  # Let's Encrypt validates HTTP-01 from several countries, may one day be listed as a verified
+  # bot, and can reach a path or method a request rule blocks, so every custom rule leaves the
+  # challenge path open.
+  acme_challenge_path = "/.well-known/acme-challenge/"
+  acme_exception = format(
+    "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
+  )
+
+  # Each list as a Rules language set, {"a" "b"}, and the host condition every custom rule
+  # starts with while hostnames is set.
+  sets = {
+    hostnames = "{${join(" ", [for host in var.hostnames : jsonencode(host)])}}"
+    countries = "{${join(" ", [for country in var.allowed_countries : jsonencode(country)])}}"
+  }
+  host_condition = length(var.hostnames) > 0 ? "http.host in ${local.sets.hostnames} and " : ""
+
+  country_rules = length(var.allowed_countries) == 0 ? [] : [
+    {
+      ref         = "allowed_countries"
+      description = "Block countries outside the allow-list, except the ACME HTTP-01 challenge"
+      expression = join(" and ", [
+        "${local.host_condition}not ip.src.country in ${local.sets.countries}",
+        local.acme_exception,
+      ])
+      action  = "block"
+      enabled = true
+    },
+  ]
+
+  bot_rules = var.block_verified_bots ? [
+    {
+      ref         = "verified_bots"
+      description = "Block verified bots, except the ACME HTTP-01 challenge"
+      expression  = "${local.host_condition}cf.client.bot and ${local.acme_exception}"
+      action      = "block"
+      enabled     = true
+    },
+  ] : []
+
+  # Each request rule's host condition and its conditions, joined with `or`. Paths are
+  # compared in lowercase, since many origins match paths regardless of case; a path with and
+  # without its trailing slash is two entries of blocked_paths.
+  request_rule_parts = {
+    for key, rule in var.request_rules : key => {
+      host_condition = rule.hostnames == null ? local.host_condition : format(
+        "http.host in {%s} and ", join(" ", [for host in rule.hostnames : jsonencode(host)])
+      )
+      conditions = concat(
+        length(rule.allowed_methods) == 0 ? [] : [format(
+          "not http.request.method in {%s}",
+          join(" ", [for method in rule.allowed_methods : jsonencode(method)])
+        )],
+        length(rule.blocked_paths) == 0 ? [] : [format(
+          "lower(http.request.uri.path) in {%s}",
+          join(" ", [for path in rule.blocked_paths : jsonencode(path)])
+        )],
+        [
+          for prefix in rule.blocked_path_prefixes :
+          format("starts_with(lower(http.request.uri.path), %q)", prefix)
+        ],
+      )
+    }
+  }
+
+  request_rules = [
+    for key, parts in local.request_rule_parts : {
+      ref         = "request_${key}"
+      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge"
+      expression  = "${parts.host_condition}(${join(" or ", parts.conditions)}) and ${local.acme_exception}"
+      action      = "block"
+      enabled     = true
+    }
+  ]
+
+  custom_rules = concat(local.country_rules, local.bot_rules, local.request_rules)
+}
+
+# The zone's custom rules, each answering 403 at the edge, rendered only while some rule
+# applies. A Free zone runs at most 5 custom rules, with no regular expressions; the inputs'
+# validation keeps the count within 5. The rules guard this zone's hostnames only: another
+# Cloudflare zone pointed at the same origin reaches it without them.
+resource "cloudflare_ruleset" "custom" {
+  count = length(local.custom_rules) > 0 ? 1 : 0
+
+  zone_id = data.cloudflare_zone.zone.id
+  name    = "${var.name} firewall custom"
+  kind    = "zone"
+  phase   = "http_request_firewall_custom"
+  rules   = local.custom_rules
+}
+
+# The managed ruleset, by default the Cloudflare Free Managed Ruleset (its id is in
+# Cloudflare's WAF documentation, Managed Rules), on every hostname of the zone: Cloudflare's
+# rules against high-impact, widely exploited vulnerabilities.
+resource "cloudflare_ruleset" "managed" {
+  zone_id = data.cloudflare_zone.zone.id
+  name    = "${var.name} firewall managed"
+  kind    = "zone"
+  phase   = "http_request_firewall_managed"
+
+  rules = [
+    {
+      ref         = "managed_ruleset"
+      description = "Run the managed ruleset on every hostname of the zone"
+      expression  = "true"
+      action      = "execute"
+      enabled     = true
+
+      action_parameters = {
+        id = var.managed_ruleset_id
+      }
+    },
+  ]
+}
+
+# The zone's bot settings: Cloudflare's rule against AI scrapers and crawlers, and Bot Fight
+# Mode, off by default since no rule can skip it and it challenges scripted API clients. The
+# provider deletes no bot setting, so destroying this resource changes nothing on the zone.
+# `ignore_changes` leaves the settings it lists to the dashboard: provider v4 read back every
+# setting the API returns, such as `enable_js`, which a Free zone cannot turn off, and planned
+# to unset it. In v5 the settings a plan can still flip are `is_robots_txt_managed` and
+# `ai_bots_migration_opt_out`, which default to `false`.
+resource "cloudflare_bot_management" "zone" {
+  zone_id            = data.cloudflare_zone.zone.id
+  ai_bots_protection = var.ai_bots_protection
+  fight_mode         = var.fight_mode
+
+  lifecycle {
+    ignore_changes = [
+      enable_js,
+      sbfm_definitely_automated,
+      sbfm_likely_automated,
+      sbfm_verified_bots,
+      sbfm_static_resource_protection,
+      optimize_wordpress,
+      suppress_session_score,
+      auto_update_model,
+    ]
+  }
+}
+
+# Full (strict): Cloudflare verifies the origin's certificate against the requested name, so
+# every proxied hostname of the zone needs a valid origin certificate, or it answers 526.
+# Creating this resource writes the value even when the zone already has it. Destroying it,
+# or turning manage_ssl off, changes nothing at Cloudflare: provider v5 deletes no zone
+# setting, so the zone keeps strict.
+resource "cloudflare_zone_setting" "ssl" {
+  count = var.manage_ssl ? 1 : 0
+
+  zone_id    = data.cloudflare_zone.zone.id
+  setting_id = "ssl"
+  value      = "strict"
+}

@@ -28,6 +28,7 @@ applies locally through [`tofu-local`](#tofu-local).
 | [cloudflare/dns](#cloudflaredns)                     | DNS records                                         |
 | [cloudflare/auth](#cloudflareauth)                   | Worker-based HTTP auth and noindex headers          |
 | [cloudflare/redirect](#cloudflareredirect)           | Per-host 301/302 redirects via Single Redirects     |
+| [cloudflare/edge](#cloudflareedge)                   | WAF rules, bot settings and SSL strict (v3.1.0+)    |
 
 ## Complete Example
 
@@ -702,6 +703,118 @@ Rule fields:
 - The rule fires before origin: no backend is contacted.
 - Use `preserve_path = false` together with a fully-qualified `target_url` (e.g. `https://new-domain.com/welcome`) when you want every request on the source host to land on a fixed path.
 - **Required Cloudflare API token permission:** `Zone → Single Redirect → Edit` on the source zone, with Zone Resources scoped to include that zone. Without it, `tofu apply` fails with `request is not authorized`. (`Zone → Config Rules`, `Zone → Transform Rules`, and `Zone → WAF` permissions do NOT cover the `http_request_dynamic_redirect` phase used by this module.)
+
+---
+
+### cloudflare/edge
+
+A zone's edge protection (v3.1.0 or later): the Cloudflare Free Managed Ruleset, up to five custom
+WAF rules (a country allow-list, an optional block on verified bots, and method and path rules), the
+zone's bot settings, and the SSL mode Full (strict).
+
+```hcl
+module "edge" {
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/edge?ref=v3.1.0"
+
+  zone              = "example.com"
+  name              = "example"
+  hostnames         = ["app.example.com", "api.example.com"]
+  allowed_countries = ["ES", "PT"]
+
+  request_rules = {
+    api = {
+      hostnames             = ["api.example.com"]
+      allowed_methods       = ["GET", "HEAD", "POST", "OPTIONS"]
+      blocked_paths         = ["/metrics", "/metrics/"]
+      blocked_path_prefixes = ["/admin/"]
+    }
+  }
+}
+```
+
+| Variable              | Required | Default   | Description                                      |
+|-----------------------|----------|-----------|--------------------------------------------------|
+| `token`               | no       | `null`    | API token; `null` reads `CLOUDFLARE_API_TOKEN`   |
+| `zone`                | yes      | -         | Zone name                                        |
+| `name`                | yes      | -         | Resource identifier, starts the rulesets' names  |
+| `hostnames`           | no       | `[]`      | Hosts the custom rules cover; `[]` is every host |
+| `allowed_countries`   | no       | `[]`      | ISO codes allowed; `[]` adds no country rule     |
+| `block_verified_bots` | no       | `false`   | Block verified bots, search crawlers among them  |
+| `request_rules`       | no       | `{}`      | Method and path rules, one custom rule each      |
+| `managed_ruleset_id`  | no       | Free      | Managed ruleset id; default: the Free one        |
+| `ai_bots_protection`  | no       | `"block"` | `block`, `disabled` or `only_on_ad_pages`        |
+| `fight_mode`          | no       | `false`   | Bot Fight Mode                                   |
+| `manage_ssl`          | no       | `true`    | Set the zone's SSL mode to Full (strict)         |
+
+Request rule fields, each rule needing at least one of the first three. A rule's key (lower-case
+letters, digits and underscores) names its ref, `request_<key>`. Paths start with `/`, are lower
+case and hold none of `&`, `<`, `>`, `"` and `\`.
+
+- `allowed_methods` (optional): block every method not in this list (upper case, e.g. `GET`)
+- `blocked_paths` (optional): block these exact paths, compared in lowercase; a path with and
+  without its trailing slash is two entries
+- `blocked_path_prefixes` (optional): block every path starting with one of these, compared in
+  lowercase
+- `hostnames` (optional): the hosts this rule covers instead of the module's `hostnames`, each one
+  of them when those are set
+
+| Output                  | Description                                       |
+|-------------------------|---------------------------------------------------|
+| `custom_entrypoint_id`  | Custom entrypoint id; `null` without custom rules |
+| `managed_entrypoint_id` | Managed entrypoint id                             |
+
+**Notes:**
+
+- The custom rules, in this order, each answer 403 at the edge:
+  1. `allowed_countries`: blocks every country outside `allowed_countries`, except the ACME HTTP-01
+     challenge path (`/.well-known/acme-challenge/`), since Let's Encrypt validates from several
+     countries.
+  2. `verified_bots`, only with `block_verified_bots` on: blocks Cloudflare's verified bots
+     (`cf.client.bot`), which include search engine crawlers, link previews, uptime monitors and
+     webhook senders, except the ACME challenge path, in case a CA's validator is ever listed as
+     one.
+  3. `request_<key>`, one per `request_rules` entry in key order: blocks a request whose method is
+     outside `allowed_methods`, or whose lowercase path is in `blocked_paths` or starts with one of
+     `blocked_path_prefixes`, except the ACME challenge path, so an HTTP-01 renewal still reaches
+     the origin.
+
+  With `hostnames` set, every custom rule is limited to those hostnames (`http.host in {...}`). With
+  no custom rule to render, the module creates no custom entrypoint.
+- Call the module once per zone: a second call against the same `zone` fails on the entrypoints,
+  and both calls would write the zone's single bot settings resource. Use
+  `request_rules[*].hostnames` for rules that differ per host.
+- A Free zone runs at most five custom rules and no regular expressions. The inputs are rejected
+  when the country rule, the bot rule and the request rules add up to more than five.
+- The managed ruleset runs on every request of the zone, whatever `hostnames` holds. A paid plan can
+  pass another managed ruleset's id as `managed_ruleset_id`.
+- A zone holds one entrypoint ruleset per phase. If WAF custom rules were ever made in the dashboard
+  (`Security > WAF > Custom rules`), or a managed ruleset was deployed there, that phase's
+  entrypoint exists and creating the module's fails mid-apply. Check each before the first apply
+  (a 404 means none):
+  `GET /zones/<zone id>/rulesets/phases/http_request_firewall_custom/entrypoint` and
+  `GET /zones/<zone id>/rulesets/phases/http_request_firewall_managed/entrypoint`. Import one that
+  exists with an `import` block, `to = module.edge.cloudflare_ruleset.custom[0]` or
+  `to = module.edge.cloudflare_ruleset.managed` (`edge` being the example's module label),
+  `id = "zones/<zone id>/<ruleset id>"`. The module then owns every rule of that phase. The
+  rulesets are named `<name> firewall custom` and `<name> firewall managed`, and the provider
+  replaces a ruleset whose name changes: an imported entrypoint with another name is deleted and
+  created again on the first apply, which leaves its phase without rules for that moment.
+- Bot settings: `ai_bots_protection` (Cloudflare's rule against AI scrapers and crawlers) and
+  `fight_mode` (Bot Fight Mode) apply to the whole zone. Bot Fight Mode is off by default: no rule
+  can skip it, and it challenges scripted API clients. The settings the dashboard owns, such as
+  `enable_js`, which a Free zone cannot turn off, are in `ignore_changes`. `is_robots_txt_managed`
+  and `ai_bots_migration_opt_out` default to `false` in provider v5, so a plan turns either back off
+  when the dashboard sets it. Destroying the module changes no bot setting: the provider deletes
+  none.
+- SSL: Full (strict) makes Cloudflare verify the origin's certificate against the requested name, so
+  every proxied hostname of the zone needs a valid origin certificate, or it answers 526. Set
+  `manage_ssl = false` for a zone whose SSL setting another root manages. Provider v5 deletes no
+  zone setting, so destroying the module or turning `manage_ssl` off leaves the zone at strict.
+- **Required Cloudflare API token permissions**, on the zone: `Zone → Zone → Read`,
+  `Zone → Zone WAF → Edit` (the custom and managed rulesets), `Zone → Bot Management → Edit`, and
+  `Zone → Zone Settings → Edit` while `manage_ssl` is on.
+- The rules guard this zone's hostnames only: another Cloudflare zone pointed at the same origin
+  reaches it without them.
 
 ---
 

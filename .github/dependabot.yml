@@ -15,6 +15,7 @@ updates:
     directories:
       - /modules/cloudflare/auth
       - /modules/cloudflare/dns
+      - /modules/cloudflare/edge
       - /modules/cloudflare/redirect
       - /modules/hetzner/firewall
       - /modules/hetzner/network
