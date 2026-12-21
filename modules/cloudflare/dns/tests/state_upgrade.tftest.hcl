@@ -13,9 +13,6 @@ mock_provider "cloudflare" {
 variables {
   name = "test"
   zone = "example.com"
-  records = {
-    apex = { value = "192.0.2.10", type = "A" }
-  }
 }
 
 run "names_expand_to_the_fully_qualified_name" {

@@ -100,7 +100,7 @@ the pair.
 
 1. **Buckets.** A pull request adds `<project>-tfstate` (and `<project>-pitr` if the project has
    a database) to the account's `r2` root, each with `jurisdiction = "eu"` and `prevent_destroy`;
-   The operator applies it with `tofu-local apply`. No lifecycle rule: R2 already aborts incomplete
+   the operator applies it with `tofu-local apply`. No lifecycle rule: R2 already aborts incomplete
    multipart uploads seven days after they start (R2 object lifecycles docs).
 2. **Read & write token** (operator). Permission "Object Read & Write", applied to the
    `<project>-tfstate` bucket only, in its own item.
@@ -447,8 +447,8 @@ removes it, and only after confirming no apply runs anywhere:
 
 ## Weekly drift check
 
-A weekly audit plans the listed roots with `-lock=false` and the read-only credentials and
-reports drift.
+A weekly audit, kept outside this repository, plans the roots it lists with `-lock=false` and the
+read-only credentials and reports drift. Add each new root to that list when it is created.
 
 ## Moving a root to OpenTofu
 

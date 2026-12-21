@@ -1,5 +1,5 @@
-# Tests that the scripts and routes keep the names and keys v2.0.0 gave them, so provider v5 upgrades
-# them in place. Needs OpenTofu 1.8+ for mock_provider.
+# Tests that the scripts and routes keep the names and keys v2.0.0 gave them, so provider v5
+# upgrades them in place. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_accounts" {

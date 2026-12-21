@@ -1,5 +1,5 @@
-# Tests that the rules keep v2.0.0's order, refs and expressions, and that placeholder records keep the
-# fully qualified names v4 state holds. Needs OpenTofu 1.8+ for mock_provider.
+# Tests that the rules keep v2.0.0's order, refs and expressions, and that placeholder records keep
+# the fully qualified names v4 state holds. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
@@ -14,9 +14,6 @@ mock_provider "cloudflare" {
 variables {
   name = "test"
   zone = "example.com"
-  rules = {
-    www = { source_host = "www", target_url = "https://example.org" }
-  }
 }
 
 run "rules_keep_their_order_refs_and_expressions" {
