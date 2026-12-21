@@ -12,34 +12,34 @@ Actions variables ([Deploy variables](#deploy-variables)).
 is checked by CI the way an infrastructure repository's CI checks its roots
 (`tofu fmt -check -recursive`, then `tofu init -backend=false -lockfile=readonly -input=false`,
 `tofu validate` and `tofu test`). Names use placeholders: `<project>`, `<root>`, `<account>`
-(the Cloudflare account's name, `marcortola` or `viralitymedia`), `<account id>` (its ID),
+(the Cloudflare account's name), `<account id>` (its ID),
 `<owner>/<repo>`.
 
 Docs checked on 2026-12-10 are listed under [Sources](#sources).
 
 ## Credentials
 
-| Credential                                  | Scope                                                       | Used by                        |
-|---------------------------------------------|-------------------------------------------------------------|--------------------------------|
-| R2 "Admin Read & Write" token               | per Cloudflare account: its buckets                         | the account's `r2` root (Marc) |
-| R2 "Admin Read only" token                  | per Cloudflare account: its buckets and their objects       | `tofu-local plan`, drift check |
-| R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (Marc)      |
-| State passphrase                            | per Cloudflare account: every root whose bucket is in it    | both                           |
-| Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`             |
-| Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check |
-| GitHub fine-grained write token             | per owner: Environments and Variables write                 | `tofu-local apply`             |
-| GitHub fine-grained read token              | per owner: Metadata, Contents, Environments, Variables read | `tofu-local plan`, drift check |
+| Credential                                  | Scope                                                       | Used by                            |
+|---------------------------------------------|-------------------------------------------------------------|------------------------------------|
+| R2 "Admin Read & Write" token               | per Cloudflare account: its buckets                         | the account's `r2` root (operator) |
+| R2 "Admin Read only" token                  | per Cloudflare account: its buckets and their objects       | `tofu-local plan`, drift check     |
+| R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (operator)      |
+| State passphrase                            | per Cloudflare account: every root whose bucket is in it    | both                               |
+| Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`                 |
+| Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check     |
+| GitHub fine-grained write token             | per owner: Environments and Variables write                 | `tofu-local apply`                 |
+| GitHub fine-grained read token              | per owner: Metadata, Contents, Environments, Variables read | `tofu-local plan`, drift check     |
 
-Marc creates every value straight into 1Password; the agent receives only `op://` references,
-through the repository's [`.tofu-local.env`](#tofu-localenv), and never reads a value.
+The operator creates every value straight into 1Password; the agent receives only `op://`
+references, through the repository's [`.tofu-local.env`](#tofu-localenv), and never reads a value.
 
 **Buckets in code, one root per account.** Each Cloudflare account has one `r2` root that manages
 every bucket in it: each project's `<project>-tfstate` and, for a project with a database, its
 `<project>-pitr`. R2's bucket permissions ("Admin Read & Write", "Admin Read only") apply to the
 whole account; only the object permissions can be limited to chosen buckets (R2 API tokens docs).
-So the account-wide write permission sits with that one root, which only Marc applies, and every
-project root keeps a write token limited to its own state bucket: a leaked project write token
-can alter or delete one bucket's state, and reads it only as ciphertext.
+So the account-wide write permission sits with that one root, which only the operator applies,
+and every project root keeps a write token limited to its own state bucket: a leaked project
+write token can alter or delete one bucket's state, and reads it only as ciphertext.
 
 **The `r2` root's code.**
 
@@ -57,7 +57,7 @@ can alter or delete one bucket's state, and reads it only as ciphertext.
   per bucket would take the lifecycle with the block when it is deleted.
 - It is OpenTofu only, so it stays out of what Terraform tooling discovers. In a repository that
   still has Terraform roots, the Terraform CI job that finds roots by `backend.tf` excludes the r2
-  root's path (marcortola-infrastructure: `-not -path 'terraform/services/r2/*'`), and ci-deploy's
+  root's path (`-not -path '<r2 root dir>/*'`), and ci-deploy's
   `tofu-check` checks the root instead; Dependabot lists its directory under
   `package-ecosystem: opentofu`, not `terraform`.
 
@@ -80,7 +80,7 @@ item at once; the secret is not shown again. The `r2` root's provider takes the 
 (`TF_VAR_cloudflare_r2_token`, below) and its backend the key pair; a project root's backend takes
 the pair.
 
-## New Cloudflare account (Marc, once per account)
+## New Cloudflare account (operator, once per account)
 
 1. **The `r2` root's bucket.** Cloudflare dashboard > R2 object storage > Create bucket: the
    bucket of the project that holds the account's `r2` root, Location > Specify jurisdiction >
@@ -100,14 +100,14 @@ the pair.
 
 1. **Buckets.** A pull request adds `<project>-tfstate` (and `<project>-pitr` if the project has
    a database) to the account's `r2` root, each with `jurisdiction = "eu"` and `prevent_destroy`;
-   Marc applies it with `tofu-local apply`. No lifecycle rule: R2 already aborts incomplete
+   The operator applies it with `tofu-local apply`. No lifecycle rule: R2 already aborts incomplete
    multipart uploads seven days after they start (R2 object lifecycles docs).
-2. **Read & write token** (Marc). Permission "Object Read & Write", applied to the
+2. **Read & write token** (operator). Permission "Object Read & Write", applied to the
    `<project>-tfstate` bucket only, in its own item.
-3. **Provider tokens** (Marc). Hetzner and Cloudflare read and write tokens for the project, and
+3. **Provider tokens** (operator). Hetzner and Cloudflare read and write tokens for the project, and
    the owner's GitHub read and write tokens if they do not exist yet, each in its own item.
-4. Marc gives the agent the `op://` references (vault, item, field), never the values. The agent
-   writes them into the repository's `.tofu-local.env`.
+4. The operator gives the agent the `op://` references (vault, item, field), never the values.
+   The agent writes them into the repository's `.tofu-local.env`.
 
 ## Backend block
 
@@ -441,14 +441,14 @@ OpenTofu 1.13.11 against a local S3 server: an apply cut off from it left an enc
 pushed it without `-force`, and `tofu-local plan` read the pushed state with no changes.
 
 **A stale lock.** An apply killed mid-run leaves `<key>.tflock`: `tofu-local plan` keeps printing
-`apply in progress`, and an apply fails to take the lock, printing its ID. Only Marc removes it,
-and only after confirming no apply runs anywhere: `tofu-local unlock <root> <lock id>`. The agent
-never unlocks.
+`apply in progress`, and an apply fails to take the lock, printing its ID. Only the operator
+removes it, and only after confirming no apply runs anywhere:
+`tofu-local unlock <root> <lock id>`. The agent never unlocks.
 
 ## Weekly drift check
 
-The workstation's weekly infrastructure audit plans listed roots with `-lock=false` and the
-read-only credentials and reports drift. To add a root, see the workstation's infra-audit docs.
+A weekly audit plans the listed roots with `-lock=false` and the read-only credentials and
+reports drift.
 
 ## Moving a root to OpenTofu
 
