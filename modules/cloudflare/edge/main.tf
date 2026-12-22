@@ -17,6 +17,14 @@ locals {
     "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
   )
 
+  # A challenge page posts its answer to this path, which Cloudflare serves itself; a request
+  # rule that blocks POST or a path prefix would leave the challenge unsolvable, so the request
+  # rules leave it open. The country and bot rules block outright, so no challenge reaches them.
+  challenge_platform_path = "/cdn-cgi/challenge-platform/"
+  challenge_platform_exception = format(
+    "not starts_with(http.request.uri.path, %q)", local.challenge_platform_path
+  )
+
   # Each list as a Rules language set, {"a" "b"}, and the host condition every custom rule
   # starts with while hostnames is set.
   sets = {
@@ -76,10 +84,14 @@ locals {
   request_rules = [
     for key, parts in local.request_rule_parts : {
       ref         = "request_${key}"
-      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge"
-      expression  = "${parts.host_condition}(${join(" or ", parts.conditions)}) and ${local.acme_exception}"
-      action      = "block"
-      enabled     = true
+      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge and Cloudflare's challenge platform"
+      expression = join(" and ", [
+        "${parts.host_condition}(${join(" or ", parts.conditions)})",
+        local.acme_exception,
+        local.challenge_platform_exception,
+      ])
+      action  = "block"
+      enabled = true
     }
   ]
 

@@ -777,6 +777,9 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
      outside `allowed_methods`, or whose lowercase path is in `blocked_paths` or starts with one of
      `blocked_path_prefixes`, except the ACME challenge path, so an HTTP-01 renewal still reaches
      the origin.
+     From v3.1.1 it also spares Cloudflare's challenge platform (`/cdn-cgi/challenge-platform/`),
+     where a challenge page posts its answer, so a challenge from Under Attack mode or another rule
+     stays solvable under a method rule.
 
   With `hostnames` set, every custom rule is limited to those hostnames (`http.host in {...}`). With
   no custom rule to render, the module creates no custom entrypoint.
