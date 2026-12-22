@@ -21,7 +21,7 @@ variable "account_id" {
 }
 
 variable "zone_id" {
-  description = "Id of the zone that holds the applications' hostnames. Required while an application has a service, since the module then creates its proxied CNAME there; null (the default) otherwise."
+  description = "Id of the zone that holds the applications' hostnames. Required while an application has a service and dns_record on, since the module then creates its proxied CNAME there; null (the default) otherwise."
   type        = string
   default     = null
 
@@ -31,8 +31,8 @@ variable "zone_id" {
   }
 
   validation {
-    condition     = var.zone_id != null || alltrue([for app in values(var.applications) : app.service == null])
-    error_message = "zone_id is required while an application has a service: the module creates its proxied CNAME in that zone."
+    condition     = var.zone_id != null || alltrue([for app in values(var.applications) : app.service == null || !app.dns_record])
+    error_message = "zone_id is required while an application has a service and dns_record on: the module creates its proxied CNAME in that zone."
   }
 }
 
@@ -47,11 +47,13 @@ variable "team_name" {
 }
 
 variable "applications" {
-  description = "Access applications by key. hostname is the name Access protects; session_duration how long a login lasts (Go duration such as 24h); service, when set, the origin a tunnel serves the hostname from (e.g. http://grafana:3000), and the module then creates the tunnel's ingress, which requires the Access token, and the hostname's proxied CNAME. Without a service the module creates only the Access application, and the hostname's DNS record stays with the caller."
+  description = "Access applications by key. hostname is the name Access protects; session_duration how long a login lasts (Go duration such as 24h); service, when set, the origin a tunnel serves the hostname from (scheme, host and optional port, no path, e.g. http://grafana:3000), and the module then creates the tunnel's ingress, which requires the Access token, and, while dns_record is true (the default), the hostname's proxied CNAME; dns_record false creates the ingress only, while the hostname's old record still serves. Without a service the module creates only the Access application, and the hostname's DNS record stays with the caller; public_paths, allowed only without a service, lists path patterns Access lets through without a login, such as /.well-known/acme-challenge/*."
   type = map(object({
     hostname         = string
     session_duration = optional(string, "24h")
     service          = optional(string)
+    dns_record       = optional(bool, true)
+    public_paths     = optional(list(string), [])
   }))
 
   validation {
@@ -75,10 +77,23 @@ variable "applications" {
   }
 
   # Access validates the token on HTTP requests only (cloudflared's origin_request.access), so a
-  # tunnel service is an HTTP or HTTPS origin.
+  # tunnel service is an HTTP or HTTPS origin, and cloudflared refuses a service with a path, a
+  # trailing slash included.
   validation {
-    condition     = alltrue([for app in values(var.applications) : app.service == null ? true : can(regex("^https?://[^/\\s]+", app.service))])
-    error_message = "Each application's service must be an http:// or https:// origin such as http://grafana:3000, since cloudflared checks the Access token on HTTP requests only."
+    condition     = alltrue([for app in values(var.applications) : app.service == null ? true : can(regex("^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$", app.service))])
+    error_message = "Each application's service must be an http:// or https:// origin with a host and an optional port and no path, such as http://grafana:3000, since cloudflared checks the Access token on HTTP requests only and refuses a path."
+  }
+
+  validation {
+    condition     = alltrue(flatten([for app in values(var.applications) : [for path in app.public_paths : can(regex("^/[^\\s]*$", path))]]))
+    error_message = "Each public path must be a path pattern starting with /, such as /.well-known/acme-challenge/*."
+  }
+
+  # A public path skips Access at Cloudflare's edge only: cloudflared's access.required still
+  # refuses the request without an Access token, so a tunnel application cannot have one.
+  validation {
+    condition     = alltrue([for app in values(var.applications) : app.service == null || length(app.public_paths) == 0])
+    error_message = "public_paths is for applications without a service: cloudflared requires the Access token on every request a tunnel serves."
   }
 }
 
@@ -99,7 +114,7 @@ variable "allowed_emails" {
 }
 
 variable "identity_provider_id" {
-  description = "Id of the account's one-time PIN identity provider when another call of this module, or the dashboard, already created it. Null (the default) creates one."
+  description = "Id of the account's one-time PIN identity provider when another call of this module, a resource in the root, or the dashboard already created it. Null (the default) creates one, owned by this call: destroying the call deletes it for every call that passed its id."
   type        = string
   default     = null
 

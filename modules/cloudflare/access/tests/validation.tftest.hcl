@@ -1,6 +1,7 @@
 # Tests that the inputs reject what the module cannot serve safely: no allowed email or a
 # malformed one, an application with a service but no tunnel name or zone, a service that is not
-# an HTTP origin, a malformed hostname, duplicate hostnames, a malformed session duration, team
+# an HTTP origin or has a path, a public path that is not a path or sits on a tunnel application,
+# a malformed hostname, duplicate hostnames, a malformed session duration, team
 # name or account id, and a tunnel health notification without a tunnel or recipients. Needs
 # OpenTofu 1.8+ for mock_provider.
 
@@ -90,6 +91,42 @@ run "a_tcp_service_is_rejected" {
   variables {
     applications = {
       ssh = { hostname = "ssh.example.com", service = "ssh://localhost:22" }
+    }
+  }
+
+  expect_failures = [var.applications]
+}
+
+run "a_service_with_a_path_is_rejected" {
+  command = plan
+
+  variables {
+    applications = {
+      grafana = { hostname = "grafana.example.com", service = "http://grafana:3000/" }
+    }
+  }
+
+  expect_failures = [var.applications]
+}
+
+run "a_public_path_without_a_leading_slash_is_rejected" {
+  command = plan
+
+  variables {
+    applications = {
+      backoffice = { hostname = "backoffice.example.com", public_paths = [".well-known/acme-challenge/*"] }
+    }
+  }
+
+  expect_failures = [var.applications]
+}
+
+run "a_public_path_on_a_tunnel_application_is_rejected" {
+  command = plan
+
+  variables {
+    applications = {
+      grafana = { hostname = "grafana.example.com", service = "http://grafana:3000", public_paths = ["/.well-known/acme-challenge/*"] }
     }
   }
 

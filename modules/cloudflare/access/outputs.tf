@@ -23,8 +23,15 @@ output "tunnel_id" {
   value       = one(cloudflare_zero_trust_tunnel_cloudflared.tunnel[*].id)
 }
 
+# cloudflared's tunnel token, built as cloudflared encodes it (connection.TunnelToken): base64 of
+# the JSON {"a": account id, "t": tunnel id, "s": the secret in base64}, the same token the tunnel
+# token endpoint returns, without the Cloudflare Tunnel Write permission that endpoint needs.
 output "tunnel_token" {
   description = "Token cloudflared runs the tunnel with (TUNNEL_TOKEN), or null without an application with a service"
-  value       = one(data.cloudflare_zero_trust_tunnel_cloudflared_token.tunnel[*].token)
-  sensitive   = true
+  value = local.create_tunnel ? base64encode(jsonencode({
+    a = var.account_id
+    t = cloudflare_zero_trust_tunnel_cloudflared.tunnel[0].id
+    s = random_bytes.tunnel_secret[0].base64
+  })) : null
+  sensitive = true
 }

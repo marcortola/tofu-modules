@@ -9,5 +9,10 @@ terraform {
       source  = "cloudflare/cloudflare"
       version = "~> 5.30"
     }
+    # random_bytes, which generates the tunnel secret, arrived in v3.6.0.
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.6"
+    }
   }
 }

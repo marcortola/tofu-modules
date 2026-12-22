@@ -29,6 +29,10 @@ The server modules implement version 5.4.0 of the infrastructure hardening playb
   notes, and the description of any variable it adds, say so.
 - A new input defaults to the previous behaviour, and its README note names the first release
   that has it ("v1.14.0 or later").
+- Every data source a module reads and every resource a plan refreshes must be readable with the
+  roots' read-only plan token ([docs/state-backend.md](docs/state-backend.md)). A value whose
+  endpoint needs a write permission is built locally, as `cloudflare/access` builds the tunnel
+  token from its own secret, or left out.
 
 ## Tests
 

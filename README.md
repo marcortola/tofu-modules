@@ -849,7 +849,8 @@ module "ops_access" {
 ```
 
 An admin app that keeps its own DNS record and origin, with no tunnel, reusing the identity provider
-the call above created in the same account:
+the call above created in the same account, and leaving its ACME HTTP-01 challenge path public so its
+origin keeps renewing its certificate through Cloudflare's proxy:
 
 ```hcl
 module "admin_access" {
@@ -862,7 +863,7 @@ module "admin_access" {
   identity_provider_id = module.ops_access.identity_provider_id
 
   applications = {
-    admin = { hostname = "admin.example.com" }
+    admin = { hostname = "admin.example.com", public_paths = ["/.well-known/acme-challenge/*"] }
   }
 }
 ```
@@ -875,7 +876,7 @@ module "admin_access" {
 | `team_name`                  | yes      | -       | Zero Trust team name, the label before `.cloudflareaccess.com` |
 | `applications`               | yes      | -       | Access applications by key (fields below)                      |
 | `allowed_emails`             | yes      | -       | Emails allowed through Access; sensitive                       |
-| `zone_id`                    | no       | `null`  | Zone of the hostnames; required with a `service`               |
+| `zone_id`                    | no       | `null`  | Zone of the hostnames; required with a `service` and `dns_record` |
 | `tunnel_name`                | no       | `null`  | Tunnel name; required with a `service`                         |
 | `identity_provider_id`       | no       | `null`  | Existing one-time PIN identity provider; `null` creates one    |
 | `tunnel_health_notification` | no       | `false` | Email on each health status change of the tunnel               |
@@ -886,7 +887,14 @@ Application fields:
 - `hostname` (required): the lower-case host name Access protects, one per application
 - `session_duration` (optional, default `24h`): how long a login lasts, a Go duration such as `8h`
 - `service` (optional): the HTTP or HTTPS origin the tunnel serves the hostname from, as cloudflared
-  reaches it (e.g. `http://grafana:3000` on a Docker network, or a private address)
+  reaches it (e.g. `http://grafana:3000` on a Docker network, or a private address): scheme, host and
+  an optional port, with no path or trailing slash, which cloudflared refuses
+- `dns_record` (optional, default `true`): with a `service`, whether the module creates the hostname's
+  proxied CNAME to the tunnel; `false` creates the ingress only, for the cutover below
+- `public_paths` (optional, default `[]`): without a `service` only, path patterns starting with `/`
+  that Access lets through without a login (a public override on the application's destination), such
+  as `/.well-known/acme-challenge/*`; a `*` matches within one path segment, so end a pattern with it
+  to cover the paths below
 
 | Output                 | Description                                                         |
 |------------------------|---------------------------------------------------------------------|
@@ -911,24 +919,57 @@ Application fields:
   that application's audience, and the origin is reached through Access only. The last rule is the
   catch-all `http_status:404`. Run cloudflared on a host that reaches each `service`, with the token
   in the environment, never on the command line: `cloudflared tunnel --no-autoupdate run` with
-  `TUNNEL_TOKEN` set from `tunnel_token`, which the root re-exports as a sensitive output. The token
-  and the emails are in the state, which the R2 backend encrypts
-  ([docs/state-backend.md](docs/state-backend.md)).
-- The module creates each tunnel hostname's proxied CNAME to `<tunnel id>.cfargotunnel.com`. A
-  record the root already holds for that name must leave it in the same apply, or creating the
-  CNAME fails.
+  `TUNNEL_TOKEN` set from `tunnel_token`, which the root re-exports as a sensitive output. The module
+  generates the tunnel secret (`random_bytes`, 32 bytes) and builds the token from it as cloudflared
+  encodes one: base64 of the JSON `{"a": <account id>, "t": <tunnel id>, "s": <secret in base64>}`.
+  It never reads the token from Cloudflare, whose endpoint needs `Cloudflare Tunnel → Edit`, so plans
+  run with a read-only token. The secret, the token and the emails are in the state, which the R2
+  backend encrypts ([docs/state-backend.md](docs/state-backend.md)).
+- With a `service` and `dns_record` on (the default), the module creates the hostname's proxied CNAME
+  to `<tunnel id>.cfargotunnel.com`, keyed by application key. Cloudflare refuses that CNAME beside
+  another record of the same name, so a hostname a root already serves moves to the tunnel in two
+  applies:
+  1. Add the application with `dns_record = false`, while the old record still serves. Apply, start
+     cloudflared with `tunnel_token`, and check that the tunnel is healthy.
+  2. Drop `dns_record = false`, remove the hostname's record from the root (for a `cloudflare/dns`
+     call, its `records` entry), and add a `moved` block from that record to the module's, so the
+     plan shows one record that must be replaced: OpenTofu deletes the old record, then creates the
+     CNAME, in that order, in one apply. Both are `cloudflare_dns_record`, and a root may move
+     resources between its own module calls:
+
+     ```hcl
+     moved {
+       from = module.dns.cloudflare_dns_record.dns_record["grafana"] # the cloudflare/dns call's records key
+       to   = module.ops_access.cloudflare_dns_record.tunnel["grafana"] # this call's applications key
+     }
+     ```
+
+     The hostname answers nothing for the seconds between the delete and the create. Without the
+     `moved` block the delete and the create are unrelated, run in parallel, and the create can fail
+     while the old record still exists. Remove the block once applied.
 - Without a `service`: the module creates only the Access application and the policy; the hostname's
   record, proxied, stays with the caller. Cloudflare's proxy then reaches the origin directly, so the
   origin must validate `Cf-Access-Jwt-Assertion` itself, against the keys at
   `https://<team_domain>/cdn-cgi/access/certs` and the application's `aud`, or any client that finds
-  the origin's address bypasses Access.
+  the origin's address bypasses Access. An origin that gets its certificate through the proxy with an
+  ACME HTTP-01 challenge (kamal-proxy's Let's Encrypt) needs
+  `public_paths = ["/.well-known/acme-challenge/*"]`, or Access answers the challenge with its login
+  page and the certificate is never issued. A tunnel application cannot have public paths: cloudflared
+  still requires the Access token on every request.
+- One owner for the one-time PIN identity provider: the first call (or a
+  `cloudflare_zero_trust_access_identity_provider` in the root that holds the account's shared
+  resources) creates it, and every other call in the account passes its id as `identity_provider_id`.
+  Destroying the owning call deletes the identity provider, and the other calls' applications are left
+  with no login, so retire the owner last or move the identity provider to the root first.
 - The tunnel health notification (`tunnel_health_event`) is filtered to this module's tunnel, so two
   calls in one account each report their own.
-- **Required Cloudflare API token permissions**, on the account: `Access: Apps and Policies → Edit`,
-  `Access: Organizations, Identity Providers, and Groups → Edit` while the module creates the
-  identity provider, and, with a `service`, `Cloudflare Tunnel → Edit` (the token is read at each
-  plan) and `Notifications → Edit` with the notification; on the zone, `Zone → DNS → Edit` with a
-  `service`.
+- **Required Cloudflare API token permissions**: a plan only reads, so it needs the read permissions,
+  and an apply the edit ones. On the account: `Access: Apps and Policies → Read` (apply: `Edit`),
+  `Access: Organizations, Identity Providers, and Groups → Read` (`Edit`) while the module creates the
+  identity provider, `Cloudflare Tunnel → Read` (`Edit`) with a `service`, and `Notifications → Read`
+  (`Edit`) with the notification; on the zone, `Zone → DNS → Read` (`Edit`) with a `service` and
+  `dns_record`. The `hashicorp/random` provider, which generates the tunnel secret, needs no
+  credential.
 
 ---
 
