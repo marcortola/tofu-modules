@@ -44,7 +44,7 @@ variable "block_verified_bots" {
 }
 
 variable "request_rules" {
-  description = "Rules that block requests by method and path, one custom rule each (ref request_<key>, so a key is lower-case letters, digits and underscores). A request matches when its method is not in allowed_methods, or its path, compared in lowercase, equals one of blocked_paths or starts with one of blocked_path_prefixes. hostnames narrows a rule to some of the module's hostnames."
+  description = "Rules that block requests by method and path, one custom rule each (ref request_<key>, so a key is lower-case letters, digits and underscores). A request matches when its method is not in allowed_methods, or its path, compared in lowercase, equals one of blocked_paths or starts with one of blocked_path_prefixes. hostnames narrows a rule to some of the module's hostnames. Every rule spares the ACME HTTP-01 challenge path and, from v3.1.1, Cloudflare's /cdn-cgi/ endpoints."
   type = map(object({
     allowed_methods       = optional(list(string), [])
     blocked_paths         = optional(list(string), [])
