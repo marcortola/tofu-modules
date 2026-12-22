@@ -29,6 +29,7 @@ applies locally through [`tofu-local`](#tofu-local).
 | [cloudflare/auth](#cloudflareauth)                   | Worker-based HTTP auth and noindex headers          |
 | [cloudflare/redirect](#cloudflareredirect)           | Per-host 301/302 redirects via Single Redirects     |
 | [cloudflare/edge](#cloudflareedge)                   | WAF rules, bot settings and SSL strict (v3.1.0+)    |
+| [cloudflare/access](#cloudflareaccess)               | Access, one-time PIN and Tunnel (v3.2.0+)           |
 
 ## Complete Example
 
@@ -815,6 +816,119 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
   `Zone → Zone Settings → Edit` while `manage_ssl` is on.
 - The rules guard this zone's hostnames only: another Cloudflare zone pointed at the same origin
   reaches it without them.
+
+### cloudflare/access
+
+Cloudflare Access in front of a set of hostnames (v3.2.0 or later): a self-hosted Access application
+per hostname, one allow policy for a list of emails that log in with a one-time PIN, and,
+for the applications with a `service`, a remotely managed Cloudflare Tunnel whose ingress requires
+each application's Access token, with a proxied CNAME per hostname and an optional tunnel health
+notification.
+
+An internal tool's UIs, served through a tunnel from a host with no public port:
+
+```hcl
+module "ops_access" {
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/access?ref=v3.2.0"
+
+  name           = "ops"
+  account_id     = var.cloudflare_account_id
+  zone_id        = var.cloudflare_zone_id
+  team_name      = "example-team"
+  allowed_emails = var.access_allowed_emails # sensitive, from the secret store
+  tunnel_name    = "ops-production"
+
+  applications = {
+    grafana  = { hostname = "grafana.example.com", service = "http://grafana:3000" }
+    rabbitmq = { hostname = "rabbitmq.example.com", service = "http://10.0.0.3:55672", session_duration = "8h" }
+  }
+
+  tunnel_health_notification = true
+  notification_emails        = var.access_allowed_emails
+}
+```
+
+An admin app that keeps its own DNS record and origin, with no tunnel, reusing the identity provider
+the call above created in the same account:
+
+```hcl
+module "admin_access" {
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/access?ref=v3.2.0"
+
+  name                 = "admin"
+  account_id           = var.cloudflare_account_id
+  team_name            = "example-team"
+  allowed_emails       = var.access_allowed_emails
+  identity_provider_id = module.ops_access.identity_provider_id
+
+  applications = {
+    admin = { hostname = "admin.example.com" }
+  }
+}
+```
+
+| Variable                     | Required | Default | Description                                                    |
+|------------------------------|----------|---------|----------------------------------------------------------------|
+| `token`                      | no       | `null`  | API token; `null` reads `CLOUDFLARE_API_TOKEN`                 |
+| `name`                       | yes      | -       | Resource identifier, starts the policy and application names   |
+| `account_id`                 | yes      | -       | Account that holds the Zero Trust organisation                 |
+| `team_name`                  | yes      | -       | Zero Trust team name, the label before `.cloudflareaccess.com` |
+| `applications`               | yes      | -       | Access applications by key (fields below)                      |
+| `allowed_emails`             | yes      | -       | Emails allowed through Access; sensitive                       |
+| `zone_id`                    | no       | `null`  | Zone of the hostnames; required with a `service`               |
+| `tunnel_name`                | no       | `null`  | Tunnel name; required with a `service`                         |
+| `identity_provider_id`       | no       | `null`  | Existing one-time PIN identity provider; `null` creates one    |
+| `tunnel_health_notification` | no       | `false` | Email on each health status change of the tunnel               |
+| `notification_emails`        | no       | `[]`    | The notification's recipients; sensitive                       |
+
+Application fields:
+
+- `hostname` (required): the lower-case host name Access protects, one per application
+- `session_duration` (optional, default `24h`): how long a login lasts, a Go duration such as `8h`
+- `service` (optional): the HTTP or HTTPS origin the tunnel serves the hostname from, as cloudflared
+  reaches it (e.g. `http://grafana:3000` on a Docker network, or a private address)
+
+| Output                 | Description                                                         |
+|------------------------|---------------------------------------------------------------------|
+| `applications`         | Each application's `hostname` and Access audience tag `aud`, by key |
+| `team_domain`          | `<team_name>.cloudflareaccess.com`                                  |
+| `identity_provider_id` | The one-time PIN identity provider the applications log in with     |
+| `tunnel_id`            | Tunnel id; `null` without a `service`                               |
+| `tunnel_token`         | Token cloudflared runs with; sensitive, `null` without a `service`  |
+
+**Notes:**
+
+- Prerequisite: the account's Zero Trust organisation, created once in the dashboard, which picks the
+  team name.
+- Login: one-time PIN only. Each application allows just that identity provider and skips the
+  provider choice, so a user types an email and gets a code; the policy lets in `allowed_emails` and
+  nobody else. New Zero Trust organisations no longer get the one-time PIN by default, so the module
+  creates it. A second call in the same account passes the first call's `identity_provider_id`, as
+  does a call in an account whose one-time PIN already exists (its id is in
+  `GET /accounts/<account id>/access/identity_providers`).
+- With a `service`: each ingress rule sets cloudflared's `access` origin request (Protect with
+  Access), so cloudflared refuses a request whose `Cf-Access-Jwt-Assertion` is not a valid token for
+  that application's audience, and the origin is reached through Access only. The last rule is the
+  catch-all `http_status:404`. Run cloudflared on a host that reaches each `service`, with the token
+  in the environment, never on the command line: `cloudflared tunnel --no-autoupdate run` with
+  `TUNNEL_TOKEN` set from `tunnel_token`, which the root re-exports as a sensitive output. The token
+  and the emails are in the state, which the R2 backend encrypts
+  ([docs/state-backend.md](docs/state-backend.md)).
+- The module creates each tunnel hostname's proxied CNAME to `<tunnel id>.cfargotunnel.com`. A
+  record the root already holds for that name must leave it in the same apply, or creating the
+  CNAME fails.
+- Without a `service`: the module creates only the Access application and the policy; the hostname's
+  record, proxied, stays with the caller. Cloudflare's proxy then reaches the origin directly, so the
+  origin must validate `Cf-Access-Jwt-Assertion` itself, against the keys at
+  `https://<team_domain>/cdn-cgi/access/certs` and the application's `aud`, or any client that finds
+  the origin's address bypasses Access.
+- The tunnel health notification (`tunnel_health_event`) is filtered to this module's tunnel, so two
+  calls in one account each report their own.
+- **Required Cloudflare API token permissions**, on the account: `Access: Apps and Policies → Edit`,
+  `Access: Organizations, Identity Providers, and Groups → Edit` while the module creates the
+  identity provider, and, with a `service`, `Cloudflare Tunnel → Edit` (the token is read at each
+  plan) and `Notifications → Edit` with the notification; on the zone, `Zone → DNS → Edit` with a
+  `service`.
 
 ---
 
