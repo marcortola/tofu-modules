@@ -1,6 +1,7 @@
-# Tests the custom rules' exact expressions, with and without a hostname scope and with the
-# ACME HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the defaults plan no verified-bot rule and no custom
-# entrypoint, and the managed ruleset's execute rule. Needs OpenTofu 1.8+ for mock_provider.
+# Tests the custom rules' exact expressions, with and without a hostname scope and with the ACME
+# HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the
+# defaults plan no verified-bot rule and no custom entrypoint, and the managed ruleset's execute
+# rule. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
