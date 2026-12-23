@@ -58,23 +58,71 @@ locals {
   # Each list as a Rules language set, {"a" "b"}, and the host condition every custom rule
   # starts with while hostnames is set.
   sets = {
-    hostnames = "{${join(" ", [for host in var.hostnames : jsonencode(host)])}}"
-    countries = "{${join(" ", [for country in var.allowed_countries : jsonencode(country)])}}"
+    hostnames         = "{${join(" ", [for host in var.hostnames : jsonencode(host)])}}"
+    allowed_countries = "{${join(" ", [for country in var.allowed_countries : jsonencode(country)])}}"
+    blocked_countries = "{${join(" ", [for country in var.blocked_countries : jsonencode(country)])}}"
   }
   host_condition = length(var.hostnames) > 0 ? "http.host in ${local.sets.hostnames} and " : ""
 
-  country_rules = length(var.allowed_countries) == 0 ? [] : [
-    {
-      ref         = "allowed_countries"
-      description = "Block countries outside the allow-list, except the ACME HTTP-01 challenge"
-      expression = join(" and ", [
-        "${local.host_condition}not ip.src.country in ${local.sets.countries}",
-        local.acme_exception,
-      ])
-      action  = "block"
-      enabled = true
-    },
-  ]
+  # Each country rule covers its own hostnames when the caller scopes it, else the module's.
+  country_host_conditions = {
+    for key, hosts in {
+      allowed = var.allowed_countries_hostnames
+      blocked = var.blocked_countries_hostnames
+    } :
+    key => hosts == null ? local.host_condition : format(
+      "http.host in {%s} and ", join(" ", [for host in hosts : jsonencode(host)])
+    )
+  }
+
+  # Both country rules spare the ACME challenge path and each country-exempt prefix, compared as
+  # written, case included. They keep /cdn-cgi/ closed (see cdn_cgi_exception). A prefix match
+  # alone would reach past the prefix it names: Cloudflare's URL normalization removes plain dot
+  # segments, but only while the zone's "Normalize incoming URLs" is on (the default; this module
+  # does not manage it), and it keeps %2F encoded and does not read ..; as a dot segment, so
+  # /health%2F..%2Fadmin or /health/..;/admin starts with /health while an origin that decodes
+  # them may serve /admin. A path holding ".." therefore gets no country exemption; the refusal
+  # reads %2E%2E as ".." only while normalization is on, since normalization decodes %2E. The ACME
+  # exception keeps its plain prefix match, with the same weakness.
+  country_exempt_exception = format(
+    "(http.request.uri.path contains \"..\" or (%s))",
+    join(" and ", [
+      for prefix in var.country_exempt_paths :
+      format("not starts_with(http.request.uri.path, %q)", prefix)
+    ])
+  )
+  country_exceptions = concat(
+    [local.acme_exception],
+    length(var.country_exempt_paths) > 0 ? [local.country_exempt_exception] : [],
+  )
+  country_exceptions_description = length(var.country_exempt_paths) > 0 ? "the ACME HTTP-01 challenge and the country-exempt paths" : "the ACME HTTP-01 challenge"
+
+  country_rules = concat(
+    length(var.allowed_countries) == 0 ? [] : [
+      {
+        ref         = "allowed_countries"
+        description = "Block countries outside the allow-list, except ${local.country_exceptions_description}"
+        expression = join(" and ", concat(
+          ["${local.country_host_conditions.allowed}not ip.src.country in ${local.sets.allowed_countries}"],
+          local.country_exceptions,
+        ))
+        action  = "block"
+        enabled = true
+      },
+    ],
+    length(var.blocked_countries) == 0 ? [] : [
+      {
+        ref         = "blocked_countries"
+        description = "Block the countries of the block-list, except ${local.country_exceptions_description}"
+        expression = join(" and ", concat(
+          ["${local.country_host_conditions.blocked}ip.src.country in ${local.sets.blocked_countries}"],
+          local.country_exceptions,
+        ))
+        action  = "block"
+        enabled = true
+      },
+    ],
+  )
 
   bot_rules = var.block_verified_bots ? [
     {
@@ -131,9 +179,9 @@ locals {
 # The zone's custom rules: the ACME skip rule first, then the caller's, each answering 403 at
 # the edge. The ruleset exists even without a caller rule, since the skip rule always applies.
 # A Free zone runs at most 5 custom rules, with no regular expressions; the inputs' validation
-# caps the caller's at 4, so with the skip rule the count stays within 5. The rules guard this
-# zone's hostnames only: another Cloudflare zone pointed at the same origin reaches it without
-# them.
+# caps the caller's (each country rule, the bot rule and each request rule) at 4, so with the skip
+# rule the count stays within 5. The rules guard this zone's hostnames only: another Cloudflare
+# zone pointed at the same origin reaches it without them.
 resource "cloudflare_ruleset" "custom" {
   zone_id = data.cloudflare_zone.zone.id
   name    = "${var.name} firewall custom"
