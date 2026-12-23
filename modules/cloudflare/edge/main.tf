@@ -17,6 +17,16 @@ locals {
     "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
   )
 
+  # Cloudflare serves /cdn-cgi/ itself: a challenge loads its scripts and posts its answers
+  # under /cdn-cgi/challenge-platform/, and Web Analytics posts to /cdn-cgi/rum. A request rule
+  # that blocks POST or a path prefix there would break them without shielding the origin, so
+  # the request rules leave /cdn-cgi/ open. The country and bot rules keep it closed: a visitor
+  # they match is denied whether or not a challenge comes first.
+  cdn_cgi_path = "/cdn-cgi/"
+  cdn_cgi_exception = format(
+    "not starts_with(http.request.uri.path, %q)", local.cdn_cgi_path
+  )
+
   # Each list as a Rules language set, {"a" "b"}, and the host condition every custom rule
   # starts with while hostnames is set.
   sets = {
@@ -76,10 +86,14 @@ locals {
   request_rules = [
     for key, parts in local.request_rule_parts : {
       ref         = "request_${key}"
-      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge"
-      expression  = "${parts.host_condition}(${join(" or ", parts.conditions)}) and ${local.acme_exception}"
-      action      = "block"
-      enabled     = true
+      description = "Block the methods and paths of request rule ${key}, except the ACME HTTP-01 challenge and Cloudflare's /cdn-cgi/ endpoints"
+      expression = join(" and ", [
+        "${parts.host_condition}(${join(" or ", parts.conditions)})",
+        local.acme_exception,
+        local.cdn_cgi_exception,
+      ])
+      action  = "block"
+      enabled = true
     }
   ]
 
