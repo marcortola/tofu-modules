@@ -1,7 +1,8 @@
-# Tests that the inputs reject what the zone cannot run: more custom rules than the Free plan's
-# 5, a country that is not a two-letter upper-case code, a request rule's hostname outside the
-# module's hostnames, a malformed request rule (path, key, condition or method), a malformed
-# managed ruleset id, AI bots setting or module hostname. Needs OpenTofu 1.8+ for mock_provider.
+# Tests that the inputs reject what the zone cannot run: more caller custom rules than the 4 that,
+# with the ACME skip rule, fill the Free plan's 5, a country that is not a two-letter upper-case
+# code, a request rule's hostname outside the module's hostnames, a malformed request rule (path,
+# key, condition or method), a malformed managed ruleset id, AI bots setting or module hostname.
+# Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
@@ -17,26 +18,25 @@ variables {
   zone = "example.com"
 }
 
-run "five_custom_rules_are_accepted" {
+run "four_caller_custom_rules_are_accepted" {
   command = plan
 
   variables {
     allowed_countries   = ["ES"]
     block_verified_bots = true
     request_rules = {
-      one   = { blocked_paths = ["/one"] }
-      two   = { blocked_paths = ["/two"] }
-      three = { blocked_paths = ["/three"] }
+      one = { blocked_paths = ["/one"] }
+      two = { blocked_paths = ["/two"] }
     }
   }
 
   assert {
-    condition     = length(cloudflare_ruleset.custom[0].rules) == 5
-    error_message = "Five custom rules, the Free plan's limit, must be accepted."
+    condition     = length(cloudflare_ruleset.custom.rules) == 5
+    error_message = "Four caller custom rules, which with the ACME skip rule fill the Free plan's 5, must be accepted."
   }
 }
 
-run "a_sixth_custom_rule_is_rejected" {
+run "a_fifth_caller_custom_rule_is_rejected" {
   command = plan
 
   variables {
@@ -46,7 +46,6 @@ run "a_sixth_custom_rule_is_rejected" {
       one   = { blocked_paths = ["/one"] }
       two   = { blocked_paths = ["/two"] }
       three = { blocked_paths = ["/three"] }
-      four  = { blocked_paths = ["/four"] }
     }
   }
 

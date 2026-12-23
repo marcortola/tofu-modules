@@ -16,7 +16,7 @@ variable "zone" {
 }
 
 variable "hostnames" {
-  description = "Hostnames every custom rule is limited to. Empty (the default) applies the custom rules to every hostname of the zone. The managed ruleset and the bot settings always cover the whole zone."
+  description = "Hostnames every custom rule but the ACME skip rule is limited to. Empty (the default) applies the custom rules to every hostname of the zone. The ACME skip rule, the managed ruleset and the bot settings always cover the whole zone."
   type        = list(string)
   default     = []
 
@@ -95,10 +95,10 @@ variable "request_rules" {
     error_message = "A request rule's hostnames must be a non-empty list of lower-case host names, each one of the module's hostnames when those are set."
   }
 
-  # A Free zone runs at most 5 custom rules.
+  # A Free zone runs at most 5 custom rules, and the module's ACME skip rule takes one.
   validation {
-    condition     = (length(var.allowed_countries) > 0 ? 1 : 0) + (var.block_verified_bots ? 1 : 0) + length(var.request_rules) <= 5
-    error_message = "The custom rules (the country rule, the verified-bot rule and one per request rule) exceed the Free plan's 5."
+    condition     = (length(var.allowed_countries) > 0 ? 1 : 0) + (var.block_verified_bots ? 1 : 0) + length(var.request_rules) <= 4
+    error_message = "The custom rules (the country rule, the verified-bot rule and one per request rule) exceed 4, which with the module's ACME skip rule fill the Free plan's 5."
   }
 }
 

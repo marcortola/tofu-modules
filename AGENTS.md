@@ -18,7 +18,8 @@ backend and `tofu-local`.
 ## Hardening playbook
 
 The server modules implement version 5.4.0 of the infrastructure hardening playbook
-(`marcortola/boilerplates`, `saas/infrastructure/docs/hardening-playbook.md`).
+(`marcortola/boilerplates`, `saas/infrastructure/docs/hardening-playbook.md`); `cloudflare/edge`
+implements version 5.7.0's Step 2 skip of the ACME HTTP-01 challenge path.
 
 ## Inputs and behaviour
 

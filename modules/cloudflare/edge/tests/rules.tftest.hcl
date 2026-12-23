@@ -1,7 +1,8 @@
 # Tests the custom rules' exact expressions, with and without a hostname scope and with the ACME
-# HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the
-# defaults plan no verified-bot rule and no custom entrypoint, and the managed ruleset's execute
-# rule. Needs OpenTofu 1.8+ for mock_provider.
+# HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the ACME
+# skip rule leads them on the whole zone and skips the managed rules and rate limits on plain HTTP,
+# that the defaults plan the custom entrypoint with the skip rule alone, and the managed ruleset's
+# execute rule. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
@@ -34,16 +35,17 @@ run "rules_cover_every_hostname_without_a_scope" {
   }
 
   assert {
-    condition = [for rule in cloudflare_ruleset.custom[0].rules : [rule.ref, rule.action, rule.expression]] == [
+    condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.action, rule.expression]] == [
+      ["acme_challenge_skip", "skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["allowed_countries", "block", "not ip.src.country in {\"ES\" \"PT\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "block", "cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["request_surface", "block", "(not http.request.method in {\"GET\" \"HEAD\" \"POST\"} or lower(http.request.uri.path) in {\"/metrics\" \"/metrics/\"} or starts_with(lower(http.request.uri.path), \"/admin/\") or starts_with(lower(http.request.uri.path), \"/internal/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
     ]
-    error_message = "Without hostnames, each rule must match every hostname and spare the ACME challenge, and each request rule /cdn-cgi/."
+    error_message = "Without hostnames, each caller rule must match every hostname and spare the ACME challenge, and each request rule /cdn-cgi/."
   }
 
   assert {
-    condition     = cloudflare_ruleset.custom[0].phase == "http_request_firewall_custom" && cloudflare_ruleset.custom[0].name == "test firewall custom"
+    condition     = cloudflare_ruleset.custom.phase == "http_request_firewall_custom" && cloudflare_ruleset.custom.name == "test firewall custom"
     error_message = "The custom rules must live in the zone's http_request_firewall_custom entrypoint."
   }
 }
@@ -67,13 +69,14 @@ run "rules_are_limited_to_the_hostnames_scope" {
   }
 
   assert {
-    condition = [for rule in cloudflare_ruleset.custom[0].rules : [rule.ref, rule.expression]] == [
+    condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.expression]] == [
+      ["acme_challenge_skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["allowed_countries", "http.host in {\"app.example.com\" \"api.example.com\"} and not ip.src.country in {\"ES\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "http.host in {\"app.example.com\" \"api.example.com\"} and cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["request_api", "http.host in {\"api.example.com\"} and (not http.request.method in {\"GET\" \"POST\"}) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
       ["request_app", "http.host in {\"app.example.com\" \"api.example.com\"} and (starts_with(lower(http.request.uri.path), \"/admin/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
     ]
-    error_message = "With hostnames, every rule must be limited to them, and a request rule's own hostnames must narrow it further."
+    error_message = "With hostnames, every rule but the zone-wide ACME skip must be limited to them, and a request rule's own hostnames must narrow it further."
   }
 }
 
@@ -85,17 +88,45 @@ run "no_countries_adds_no_country_rule" {
   }
 
   assert {
-    condition     = [for rule in cloudflare_ruleset.custom[0].rules : rule.ref] == ["verified_bots"]
+    condition     = [for rule in cloudflare_ruleset.custom.rules : rule.ref] == ["acme_challenge_skip", "verified_bots"]
     error_message = "An empty allowed_countries must add no country rule."
   }
 }
 
-run "defaults_plan_no_verified_bot_rule_and_no_custom_entrypoint" {
+run "defaults_plan_the_custom_entrypoint_with_the_acme_skip_rule_alone" {
   command = plan
 
   assert {
-    condition     = length(cloudflare_ruleset.custom) == 0 && output.custom_entrypoint_id == null
-    error_message = "The defaults must plan no verified-bot rule and, with no custom rule to render, no custom entrypoint."
+    condition     = [for rule in cloudflare_ruleset.custom.rules : rule.ref] == ["acme_challenge_skip"]
+    error_message = "Without caller rules, the custom entrypoint must still exist, holding the ACME skip rule and no verified-bot rule."
+  }
+}
+
+run "acme_skip_rule_skips_the_remaining_custom_rules_rate_limits_and_managed_rules" {
+  command = plan
+
+  variables {
+    hostnames           = ["app.example.com"]
+    block_verified_bots = true
+  }
+
+  assert {
+    condition = (
+      cloudflare_ruleset.custom.rules[0].ref == "acme_challenge_skip" &&
+      cloudflare_ruleset.custom.rules[0].action == "skip" &&
+      cloudflare_ruleset.custom.rules[0].expression == "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")" &&
+      cloudflare_ruleset.custom.rules[0].enabled
+    )
+    error_message = "The first custom rule must skip on the plain-HTTP ACME challenge path of every hostname of the zone."
+  }
+
+  assert {
+    condition = (
+      cloudflare_ruleset.custom.rules[0].action_parameters.ruleset == "current" &&
+      cloudflare_ruleset.custom.rules[0].action_parameters.phases == tolist(["http_ratelimit", "http_request_firewall_managed"]) &&
+      cloudflare_ruleset.custom.rules[0].logging.enabled
+    )
+    error_message = "The ACME skip rule must skip the remaining custom rules, the rate limiting phase and the managed rules phase, and log its matches."
   }
 }
 
