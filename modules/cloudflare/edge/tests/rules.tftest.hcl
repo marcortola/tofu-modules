@@ -1,9 +1,8 @@
 # Tests the custom rules' exact expressions, with and without a hostname scope and with the ACME
 # HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the ACME
-# skip rule leads them on the whole zone and skips the managed rules and rate limits on plain
-# HTTP, that the defaults plan the
-# custom entrypoint with the skip rule alone, and the managed ruleset's execute rule. Needs
-# OpenTofu 1.8+ for mock_provider.
+# skip rule leads them on the whole zone and skips the managed rules and rate limits on plain HTTP,
+# that the defaults plan the custom entrypoint with the skip rule alone, and the managed ruleset's
+# execute rule. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
   mock_data "cloudflare_zone" {
