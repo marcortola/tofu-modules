@@ -712,12 +712,13 @@ Rule fields:
 A zone's edge protection (v3.1.0 or later): the Cloudflare Free Managed Ruleset, a custom rule that
 skips the remaining custom rules, the rate limits and the managed rules on the ACME HTTP-01
 challenge path over plain HTTP (v3.3.0 or later), up to four custom WAF rules of
-the caller (a country allow-list, an optional block on verified bots, and method and path rules),
-the zone's bot settings, and the SSL mode Full (strict).
+the caller (a country allow-list, a country block-list (v3.4.0 or later), each on all or some of
+the hostnames, an optional block on verified bots, and method and path rules), the zone's bot
+settings, and the SSL mode Full (strict).
 
 ```hcl
 module "edge" {
-  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/edge?ref=v3.3.0"
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/edge?ref=v3.4.0"
 
   zone              = "example.com"
   name              = "example"
@@ -735,19 +736,50 @@ module "edge" {
 }
 ```
 
-| Variable              | Required | Default   | Description                                      |
-|-----------------------|----------|-----------|--------------------------------------------------|
-| `token`               | no       | `null`    | API token; `null` reads `CLOUDFLARE_API_TOKEN`   |
-| `zone`                | yes      | -         | Zone name                                        |
-| `name`                | yes      | -         | Resource identifier, starts the rulesets' names  |
-| `hostnames`           | no       | `[]`      | Hosts caller rules cover; `[]` is every host     |
-| `allowed_countries`   | no       | `[]`      | ISO codes allowed; `[]` adds no country rule     |
-| `block_verified_bots` | no       | `false`   | Block verified bots, search crawlers among them  |
-| `request_rules`       | no       | `{}`      | Method and path rules, one custom rule each      |
-| `managed_ruleset_id`  | no       | Free      | Managed ruleset id; default: the Free one        |
-| `ai_bots_protection`  | no       | `"block"` | `block`, `disabled` or `only_on_ad_pages`        |
-| `fight_mode`          | no       | `false`   | Bot Fight Mode                                   |
-| `manage_ssl`          | no       | `true`    | Set the zone's SSL mode to Full (strict)         |
+Different country rules per name (v3.4.0 or later): the admin and staging names admit three
+countries, the app admits every country but those it blocks, and an uptime monitor abroad still
+reaches each health route. The request rule covers all three names.
+
+```hcl
+module "edge" {
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/cloudflare/edge?ref=v3.4.0"
+
+  zone      = "example.com"
+  name      = "example"
+  hostnames = ["admin.example.com", "app.example.com", "staging.example.com"]
+
+  allowed_countries           = ["ES", "DE", "NL"]
+  allowed_countries_hostnames = ["admin.example.com", "staging.example.com"]
+  blocked_countries           = ["CN", "RU"]
+  blocked_countries_hostnames = ["app.example.com"]
+  country_exempt_paths        = ["/health", "/api/v1/health"]
+
+  request_rules = {
+    surface = {
+      allowed_methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+      blocked_paths   = ["/metrics", "/metrics/"]
+    }
+  }
+}
+```
+
+| Variable                      | Required | Default   | Description                                       |
+|-------------------------------|----------|-----------|---------------------------------------------------|
+| `token`                       | no       | `null`    | API token; `null` reads `CLOUDFLARE_API_TOKEN`    |
+| `zone`                        | yes      | -         | Zone name                                         |
+| `name`                        | yes      | -         | Resource identifier, starts the rulesets' names   |
+| `hostnames`                   | no       | `[]`      | Hosts caller rules cover; `[]` is every host      |
+| `allowed_countries`           | no       | `[]`      | ISO codes allowed; `[]` adds no allow rule        |
+| `allowed_countries_hostnames` | no       | `null`    | Hosts the allow rule covers; `null`: `hostnames`  |
+| `blocked_countries`           | no       | `[]`      | ISO codes blocked; `[]` adds no block rule        |
+| `blocked_countries_hostnames` | no       | `null`    | Hosts the block rule covers; `null`: `hostnames`  |
+| `country_exempt_paths`        | no       | `[]`      | Path prefixes both country rules spare            |
+| `block_verified_bots`         | no       | `false`   | Block verified bots, search crawlers among them   |
+| `request_rules`               | no       | `{}`      | Method and path rules, one custom rule each       |
+| `managed_ruleset_id`          | no       | Free      | Managed ruleset id; default: the Free one         |
+| `ai_bots_protection`          | no       | `"block"` | `block`, `disabled` or `only_on_ad_pages`         |
+| `fight_mode`                  | no       | `false`   | Bot Fight Mode                                    |
+| `manage_ssl`                  | no       | `true`    | Set the zone's SSL mode to Full (strict)          |
 
 Request rule fields, each rule needing at least one of the first three. A rule's key (lower-case
 letters, digits and underscores) names its ref, `request_<key>`. Paths start with `/`, are lower
@@ -768,7 +800,7 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
 
 **Notes:**
 
-- The custom rules, in this order; the caller's (items 2 to 4) each answer 403 at the edge:
+- The custom rules, in this order; the caller's (items 2 to 5) each answer 403 at the edge:
   1. `acme_challenge_skip` (v3.3.0 or later), the hardening playbook's Step 2 skip (v5.7.0): a
      plain-HTTP request (`not ssl`) whose path starts with `/.well-known/acme-challenge/`, on any
      hostname of the zone whatever `hostnames` holds, skips the remaining custom rules
@@ -794,11 +826,25 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
   2. `allowed_countries`: blocks every country outside `allowed_countries`, except the ACME HTTP-01
      challenge path (`/.well-known/acme-challenge/`), since Let's Encrypt validates from several
      countries.
-  3. `verified_bots`, only with `block_verified_bots` on: blocks Cloudflare's verified bots
+  3. `blocked_countries` (v3.4.0 or later), only with `blocked_countries` set: blocks the countries
+     it lists, except the ACME challenge path. A country cannot be in both lists.
+
+     From v3.4.0, `allowed_countries_hostnames` and `blocked_countries_hostnames` limit each country
+     rule to some names; `null`, the default, leaves it on the module's `hostnames`. Each name must
+     be one of `hostnames` when those are set, so every caller rule stays within them; with
+     `hostnames` empty, a scoped rule covers the names it lists, as a request rule's `hostnames`
+     does. A scope needs its country list, and an empty scope is rejected. Both country rules also
+     spare each `country_exempt_paths` prefix (a health route an uptime monitor abroad probes, for
+     example), compared as written, case included, so `/health` also spares `/healthz` and
+     `/health/deep`; a prefix starts with `/`, is more than `/` and holds none of `&`, `<`, `>`,
+     `"` and `\`. The exemption lifts the country rules only: the bot and request rules and the
+     managed ruleset still apply to those paths. Both country rules keep `/cdn-cgi/` closed: a
+     visitor they match is denied whether or not a challenge comes first.
+  4. `verified_bots`, only with `block_verified_bots` on: blocks Cloudflare's verified bots
      (`cf.client.bot`), which include search engine crawlers, link previews, uptime monitors and
      webhook senders, except the ACME challenge path, in case a CA's validator is ever listed as
      one.
-  4. `request_<key>`, one per `request_rules` entry in key order: blocks a request whose method is
+  5. `request_<key>`, one per `request_rules` entry in key order: blocks a request whose method is
      outside `allowed_methods`, or whose lowercase path is in `blocked_paths` or starts with one of
      `blocked_path_prefixes`, except the ACME challenge path, so an HTTP-01 renewal still reaches
      the origin.
@@ -807,17 +853,22 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
      reports (`/cdn-cgi/rum`). An entry of `blocked_paths` or `blocked_path_prefixes` under
      `/cdn-cgi/` has no effect.
 
-  With `hostnames` set, every caller rule is limited to those hostnames (`http.host in {...}`).
+  With `hostnames` set, every caller rule is limited to those hostnames (`http.host in {...}`), or
+  to the subset its own hostnames name.
   From v3.3.0 the custom entrypoint always exists, since the skip rule always applies: on a zone
   whose call has no caller rule, the upgrade creates it, so check the phase's entrypoint first (see
   the entrypoint note below). A `moved` block takes the state of `cloudflare_ruleset.custom[0]`
   to `cloudflare_ruleset.custom`, so a zone that had caller rules gets an in-place update.
 - Call the module once per zone: a second call against the same `zone` fails on the entrypoints,
   and both calls would write the zone's single bot settings resource. Use
-  `request_rules[*].hostnames` for rules that differ per host.
+  `request_rules[*].hostnames`, `allowed_countries_hostnames` and `blocked_countries_hostnames` for
+  rules that differ per host.
 - A Free zone runs at most five custom rules and no regular expressions. From v3.3.0 the inputs are
-  rejected when the country rule, the bot rule and the request rules add up to more than four, since
-  the skip rule takes the fifth (before v3.3.0, more than five).
+  rejected when the caller's rules add up to more than four, since the skip rule takes the fifth
+  (before v3.3.0, more than five). Each country rule counts as one, the block rule too from v3.4.0:
+  1 (`allowed_countries` set) + 1 (`blocked_countries` set) + 1 (`block_verified_bots` on) + one per
+  `request_rules` entry must be at most 4, and 1 skip rule + 4 = 5. Both country rules and the bot
+  rule leave room for one request rule.
 - The managed ruleset runs on every request of the zone, whatever `hostnames` holds. A paid plan can
   pass another managed ruleset's id as `managed_ruleset_id`.
 - A zone holds one entrypoint ruleset per phase. If WAF custom rules were ever made in the dashboard

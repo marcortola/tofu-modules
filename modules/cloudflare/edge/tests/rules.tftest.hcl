@@ -1,7 +1,8 @@
 # Tests the custom rules' exact expressions, with and without a hostname scope and with the ACME
-# HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the ACME
-# skip rule leads them on the whole zone and skips the managed rules and rate limits on plain HTTP,
-# that the defaults plan the custom entrypoint with the skip rule alone, and the managed ruleset's
+# HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that each
+# country rule follows its own hostnames and spares the country-exempt paths, that the ACME skip
+# rule leads them on the whole zone and skips the managed rules and rate limits on plain HTTP, that
+# the defaults plan the custom entrypoint with the skip rule alone, and the managed ruleset's
 # execute rule. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
@@ -77,6 +78,65 @@ run "rules_are_limited_to_the_hostnames_scope" {
       ["request_app", "http.host in {\"app.example.com\" \"api.example.com\"} and (starts_with(lower(http.request.uri.path), \"/admin/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
     ]
     error_message = "With hostnames, every rule but the zone-wide ACME skip must be limited to them, and a request rule's own hostnames must narrow it further."
+  }
+}
+
+run "country_rules_cover_their_own_hostnames_and_spare_the_exempt_paths" {
+  command = plan
+
+  variables {
+    hostnames                   = ["admin.example.com", "app.example.com", "staging.example.com"]
+    allowed_countries           = ["ES", "DE"]
+    allowed_countries_hostnames = ["admin.example.com", "staging.example.com"]
+    blocked_countries           = ["CN", "RU"]
+    blocked_countries_hostnames = ["app.example.com"]
+    country_exempt_paths        = ["/health", "/public/v1/health-check"]
+    request_rules = {
+      surface = {
+        blocked_path_prefixes = ["/admin/"]
+      }
+    }
+  }
+
+  assert {
+    condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.action, rule.expression]] == [
+      ["acme_challenge_skip", "skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+      ["allowed_countries", "block", "http.host in {\"admin.example.com\" \"staging.example.com\"} and not ip.src.country in {\"ES\" \"DE\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/health\") and not starts_with(http.request.uri.path, \"/public/v1/health-check\")"],
+      ["blocked_countries", "block", "http.host in {\"app.example.com\"} and ip.src.country in {\"CN\" \"RU\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/health\") and not starts_with(http.request.uri.path, \"/public/v1/health-check\")"],
+      ["request_surface", "block", "http.host in {\"admin.example.com\" \"app.example.com\" \"staging.example.com\"} and (starts_with(lower(http.request.uri.path), \"/admin/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
+    ]
+    error_message = "Each country rule must cover its own hostnames and spare the ACME challenge and every country-exempt path, while the request rules keep the module's hostnames and no country exemption."
+  }
+}
+
+run "blocked_countries_without_a_scope_cover_the_hostnames" {
+  command = plan
+
+  variables {
+    hostnames         = ["app.example.com", "api.example.com"]
+    blocked_countries = ["KP"]
+  }
+
+  assert {
+    condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.action, rule.expression]] == [
+      ["acme_challenge_skip", "skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+      ["blocked_countries", "block", "http.host in {\"app.example.com\" \"api.example.com\"} and ip.src.country in {\"KP\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+    ]
+    error_message = "Without blocked_countries_hostnames, the block rule must cover the module's hostnames, spare the ACME challenge and, like the allow rule, keep /cdn-cgi/ closed."
+  }
+}
+
+run "a_scoped_country_rule_without_hostnames_covers_only_its_names" {
+  command = plan
+
+  variables {
+    allowed_countries           = ["ES"]
+    allowed_countries_hostnames = ["admin.example.com"]
+  }
+
+  assert {
+    condition     = cloudflare_ruleset.custom.rules[1].expression == "http.host in {\"admin.example.com\"} and not ip.src.country in {\"ES\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"
+    error_message = "With hostnames empty, a scoped country rule must cover the names it lists and no other."
   }
 }
 
