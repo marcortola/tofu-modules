@@ -778,14 +778,16 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
      managed rules and rate limits. A proxied kamal-proxy name renews its Let's Encrypt
      certificate over HTTP-01 only if nothing earlier answers that path:
      - a redirect to HTTPS (Always Use HTTPS, or a redirect rule not sparing the path) runs before
-       this rule and sends the validator where kamal-proxy serves no token;
+       this rule; the validator follows it, and that HTTPS request is outside this rule, so the
+       managed rules and rate limits apply to it and, under Full (strict), the origin needs a
+       certificate already, which a first issuance lacks;
      - an Access application on the name runs after the skipped phases and needs its own bypass
        for the path;
      - Browser Integrity Check, Security Level and User Agent Blocking are not skipped;
      - Bot Fight Mode cannot be skipped and Workers are outside the phases a rule skips, so keep
        `fight_mode` off and no Worker on the path;
      - a Free zone has no Super Bot Fight Mode; on a Pro or higher zone it still applies to the
-       path, so do not set it to challenge or block definitely automated traffic.
+       path, so do not set it to challenge or block definitely automated traffic or verified bots.
 
      Check it with `curl -i http://<name>/.well-known/acme-challenge/probe`, which reaches the
      origin and gets its 404.

@@ -1,6 +1,7 @@
 # Tests the custom rules' exact expressions, with and without a hostname scope and with the ACME
 # HTTP-01 exception on every rule and the /cdn-cgi/ exception on the request rules, that the ACME
-# skip rule leads them on the whole zone and skips the rest of the WAF, that the defaults plan the
+# skip rule leads them on the whole zone and skips the managed rules and rate limits on plain
+# HTTP, that the defaults plan the
 # custom entrypoint with the skip rule alone, and the managed ruleset's execute rule. Needs
 # OpenTofu 1.8+ for mock_provider.
 
@@ -117,7 +118,7 @@ run "acme_skip_rule_skips_the_remaining_custom_rules_rate_limits_and_managed_rul
       cloudflare_ruleset.custom.rules[0].expression == "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")" &&
       cloudflare_ruleset.custom.rules[0].enabled
     )
-    error_message = "The first custom rule must skip on the ACME challenge path of every hostname of the zone."
+    error_message = "The first custom rule must skip on the plain-HTTP ACME challenge path of every hostname of the zone."
   }
 
   assert {

@@ -11,15 +11,16 @@ data "cloudflare_zone" "zone" {
 locals {
   # Let's Encrypt validates HTTP-01 from several countries, may one day be listed as a verified
   # bot, and can reach a path or method a request rule blocks, so every custom rule leaves the
-  # challenge path open, and the skip rule below takes it past the rest of the WAF.
+  # challenge path open, and the skip rule below takes it past the managed rules and rate limits
+  # on plain HTTP.
   acme_challenge_path = "/.well-known/acme-challenge/"
   acme_exception = format(
     "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
   )
 
   # The hardening playbook's Step 2 skip (v5.7.0): the challenge path skips every managed rule
-  # and rate limit, so an HTTP-01 renewal through a proxied name never depends on what the edge
-  # blocks. It covers the whole zone, like the managed ruleset it skips, whatever hostnames holds.
+  # and rate limit, so an HTTP-01 renewal through a proxied name does not depend on the managed
+  # rules, rate limits or later custom rules. It covers the whole zone, like the managed ruleset it skips, whatever hostnames holds.
   # It matches plain HTTP only: HTTP-01 starts on port 80 (RFC 8555, section 8.3), so an HTTPS
   # request on the path stays under the managed rules and rate limits.
   # Of the phases a custom rule can skip, a Free zone runs rate limiting and managed rules; it
