@@ -11,11 +11,36 @@ data "cloudflare_zone" "zone" {
 locals {
   # Let's Encrypt validates HTTP-01 from several countries, may one day be listed as a verified
   # bot, and can reach a path or method a request rule blocks, so every custom rule leaves the
-  # challenge path open.
+  # challenge path open, and the skip rule below takes it past the rest of the WAF.
   acme_challenge_path = "/.well-known/acme-challenge/"
   acme_exception = format(
     "not starts_with(http.request.uri.path, %q)", local.acme_challenge_path
   )
+
+  # The hardening playbook's Step 2 skip (v5.7.0): the challenge path skips every managed rule
+  # and rate limit, so an HTTP-01 renewal through a proxied name never depends on what the edge
+  # blocks. It covers the whole zone, like the managed ruleset it skips, whatever hostnames holds.
+  # Of the phases a custom rule can skip, a Free zone runs rate limiting and managed rules; it
+  # has no Super Bot Fight Mode (http_request_sbfm, Pro and above), and Bot Fight Mode and
+  # Workers are outside the phases, so no rule skips them.
+  acme_skip_rules = [
+    {
+      ref         = "acme_challenge_skip"
+      description = "Skip the remaining custom rules, the rate limiting rules and the managed rules on the ACME HTTP-01 challenge path"
+      expression  = format("starts_with(http.request.uri.path, %q)", local.acme_challenge_path)
+      action      = "skip"
+      enabled     = true
+
+      action_parameters = {
+        ruleset = "current"
+        phases  = ["http_ratelimit", "http_request_firewall_managed"]
+      }
+
+      logging = {
+        enabled = true
+      }
+    },
+  ]
 
   # Cloudflare serves /cdn-cgi/ itself: a challenge loads its scripts and posts its answers
   # under /cdn-cgi/challenge-platform/, and Web Analytics posts to /cdn-cgi/rum. A request rule
@@ -97,21 +122,27 @@ locals {
     }
   ]
 
-  custom_rules = concat(local.country_rules, local.bot_rules, local.request_rules)
+  custom_rules = concat(local.acme_skip_rules, local.country_rules, local.bot_rules, local.request_rules)
 }
 
-# The zone's custom rules, each answering 403 at the edge, rendered only while some rule
-# applies. A Free zone runs at most 5 custom rules, with no regular expressions; the inputs'
-# validation keeps the count within 5. The rules guard this zone's hostnames only: another
-# Cloudflare zone pointed at the same origin reaches it without them.
+# The zone's custom rules: the ACME skip rule first, then the caller's, each answering 403 at
+# the edge. The ruleset exists even without a caller rule, since the skip rule always applies.
+# A Free zone runs at most 5 custom rules, with no regular expressions; the inputs' validation
+# caps the caller's at 4, so with the skip rule the count stays within 5. The rules guard this
+# zone's hostnames only: another Cloudflare zone pointed at the same origin reaches it without
+# them.
 resource "cloudflare_ruleset" "custom" {
-  count = length(local.custom_rules) > 0 ? 1 : 0
-
   zone_id = data.cloudflare_zone.zone.id
   name    = "${var.name} firewall custom"
   kind    = "zone"
   phase   = "http_request_firewall_custom"
   rules   = local.custom_rules
+}
+
+# Up to v3.2.0 the ruleset had a count; moves its state for every caller that had custom rules.
+moved {
+  from = cloudflare_ruleset.custom[0]
+  to   = cloudflare_ruleset.custom
 }
 
 # The managed ruleset, by default the Cloudflare Free Managed Ruleset (its id is in
