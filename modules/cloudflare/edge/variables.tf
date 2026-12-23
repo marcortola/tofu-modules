@@ -96,7 +96,7 @@ variable "blocked_countries_hostnames" {
 }
 
 variable "country_exempt_paths" {
-  description = "Path prefixes both country rules spare, from v3.4.0, besides the ACME HTTP-01 challenge path: a health route an uptime monitor in another country probes, for example. Compared as written, case included. The other custom rules and the managed ruleset still apply to them."
+  description = "Path prefixes both country rules spare, from v3.4.0, besides the ACME HTTP-01 challenge path: a health route an uptime monitor in another country probes, for example. Compared as written, case included, against the path Cloudflare's URL normalization leaves; a path holding \"..\" gets no exemption. The other custom rules and the managed ruleset still apply to them."
   type        = list(string)
   default     = []
 

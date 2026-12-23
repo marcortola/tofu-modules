@@ -76,12 +76,25 @@ locals {
   }
 
   # Both country rules spare the ACME challenge path and each country-exempt prefix, compared as
-  # written, case included, so an exemption is no wider than the prefix it names. They keep
-  # /cdn-cgi/ closed (see cdn_cgi_exception).
-  country_exceptions = concat([local.acme_exception], [
-    for prefix in var.country_exempt_paths :
-    format("not starts_with(http.request.uri.path, %q)", prefix)
-  ])
+  # written, case included. They keep /cdn-cgi/ closed (see cdn_cgi_exception). A prefix match
+  # alone would reach past the prefix it names: Cloudflare's URL normalization removes plain dot
+  # segments, but only while the zone's "Normalize incoming URLs" is on (the default; this module
+  # does not manage it), and it keeps %2F encoded and does not read ..; as a dot segment, so
+  # /health%2F..%2Fadmin or /health/..;/admin starts with /health while an origin that decodes
+  # them may serve /admin. A path holding ".." therefore gets no country exemption; the refusal
+  # reads %2E%2E as ".." only while normalization is on, since normalization decodes %2E. The ACME
+  # exception keeps its plain prefix match, with the same weakness.
+  country_exempt_exception = format(
+    "(http.request.uri.path contains \"..\" or (%s))",
+    join(" and ", [
+      for prefix in var.country_exempt_paths :
+      format("not starts_with(http.request.uri.path, %q)", prefix)
+    ])
+  )
+  country_exceptions = concat(
+    [local.acme_exception],
+    length(var.country_exempt_paths) > 0 ? [local.country_exempt_exception] : [],
+  )
   country_exceptions_description = length(var.country_exempt_paths) > 0 ? "the ACME HTTP-01 challenge and the country-exempt paths" : "the ACME HTTP-01 challenge"
 
   country_rules = concat(

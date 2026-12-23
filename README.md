@@ -825,21 +825,10 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
      origin and gets its 404.
   2. `allowed_countries`: blocks every country outside `allowed_countries`, except the ACME HTTP-01
      challenge path (`/.well-known/acme-challenge/`), since Let's Encrypt validates from several
-     countries.
+     countries, and the country-exempt paths (below).
   3. `blocked_countries` (v3.4.0 or later), only with `blocked_countries` set: blocks the countries
-     it lists, except the ACME challenge path. A country cannot be in both lists.
-
-     From v3.4.0, `allowed_countries_hostnames` and `blocked_countries_hostnames` limit each country
-     rule to some names; `null`, the default, leaves it on the module's `hostnames`. Each name must
-     be one of `hostnames` when those are set, so every caller rule stays within them; with
-     `hostnames` empty, a scoped rule covers the names it lists, as a request rule's `hostnames`
-     does. A scope needs its country list, and an empty scope is rejected. Both country rules also
-     spare each `country_exempt_paths` prefix (a health route an uptime monitor abroad probes, for
-     example), compared as written, case included, so `/health` also spares `/healthz` and
-     `/health/deep`; a prefix starts with `/`, is more than `/` and holds none of `&`, `<`, `>`,
-     `"` and `\`. The exemption lifts the country rules only: the bot and request rules and the
-     managed ruleset still apply to those paths. Both country rules keep `/cdn-cgi/` closed: a
-     visitor they match is denied whether or not a challenge comes first.
+     it lists, except the ACME challenge path and the country-exempt paths. A country cannot be in
+     both lists.
   4. `verified_bots`, only with `block_verified_bots` on: blocks Cloudflare's verified bots
      (`cf.client.bot`), which include search engine crawlers, link previews, uptime monitors and
      webhook senders, except the ACME challenge path, in case a CA's validator is ever listed as
@@ -855,6 +844,24 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
 
   With `hostnames` set, every caller rule is limited to those hostnames (`http.host in {...}`), or
   to the subset its own hostnames name.
+  From v3.4.0, `allowed_countries_hostnames` and `blocked_countries_hostnames` limit each country
+  rule to some names; `null`, the default, leaves it on the module's `hostnames`. Each name must be
+  one of `hostnames` when those are set, so every caller rule stays within them; with `hostnames`
+  empty, a scoped rule covers the names it lists, as a request rule's `hostnames` does. A scope
+  needs its country list, and an empty scope is rejected. Both country rules also spare each
+  `country_exempt_paths` prefix (a health route an uptime monitor abroad probes, for example),
+  compared as written, case included, so `/health` also spares `/healthz` and `/health/deep`; a
+  prefix starts with `/`, is more than `/` and holds none of `&`, `<`, `>`, `"` and `\`. A path
+  holding `..` gets no exemption: the prefix is compared with the path Cloudflare's URL
+  normalization leaves, which removes plain dot segments (`/health/../admin` becomes `/admin`) and
+  decodes `%2E`, but keeps `%2F` encoded and does not read `..;` as a dot segment, so
+  `/health%2F..%2Fadmin` or `/health/..;/admin` would start with `/health` while an origin that
+  decodes them serves `/admin`. That normalization runs only while the zone's Normalize incoming
+  URLs setting is on, the default, which the module does not manage; keep it on, or `%2E%2E`
+  passes the `..` refusal. The ACME challenge path's exception keeps its plain prefix match on
+  every caller rule, with the same weakness. The exemption lifts the country rules only: the bot
+  and request rules and the managed ruleset still apply to those paths. Both country rules keep
+  `/cdn-cgi/` closed: a visitor they match is denied whether or not a challenge comes first.
   From v3.3.0 the custom entrypoint always exists, since the skip rule always applies: on a zone
   whose call has no caller rule, the upgrade creates it, so check the phase's entrypoint first (see
   the entrypoint note below). A `moved` block takes the state of `cloudflare_ruleset.custom[0]`

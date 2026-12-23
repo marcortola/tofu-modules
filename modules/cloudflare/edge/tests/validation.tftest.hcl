@@ -153,7 +153,7 @@ run "a_blocked_countries_hostname_outside_the_scope_is_rejected" {
   expect_failures = [var.blocked_countries_hostnames]
 }
 
-run "an_empty_country_rule_scope_is_rejected" {
+run "an_empty_blocked_countries_scope_is_rejected" {
   command = plan
 
   variables {
@@ -164,7 +164,18 @@ run "an_empty_country_rule_scope_is_rejected" {
   expect_failures = [var.blocked_countries_hostnames]
 }
 
-run "a_country_rule_scope_without_its_countries_is_rejected" {
+run "an_empty_allowed_countries_scope_is_rejected" {
+  command = plan
+
+  variables {
+    allowed_countries           = ["ES"]
+    allowed_countries_hostnames = []
+  }
+
+  expect_failures = [var.allowed_countries_hostnames]
+}
+
+run "an_allowed_countries_scope_without_its_countries_is_rejected" {
   command = plan
 
   variables {
@@ -173,6 +184,17 @@ run "a_country_rule_scope_without_its_countries_is_rejected" {
   }
 
   expect_failures = [var.allowed_countries_hostnames]
+}
+
+run "a_blocked_countries_scope_without_its_countries_is_rejected" {
+  command = plan
+
+  variables {
+    allowed_countries           = ["ES"]
+    blocked_countries_hostnames = ["app.example.com"]
+  }
+
+  expect_failures = [var.blocked_countries_hostnames]
 }
 
 run "a_country_exempt_path_without_a_leading_slash_is_rejected" {
