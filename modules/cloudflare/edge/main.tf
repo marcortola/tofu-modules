@@ -20,14 +20,16 @@ locals {
   # The hardening playbook's Step 2 skip (v5.7.0): the challenge path skips every managed rule
   # and rate limit, so an HTTP-01 renewal through a proxied name never depends on what the edge
   # blocks. It covers the whole zone, like the managed ruleset it skips, whatever hostnames holds.
+  # It matches plain HTTP only: HTTP-01 starts on port 80 (RFC 8555, section 8.3), so an HTTPS
+  # request on the path stays under the managed rules and rate limits.
   # Of the phases a custom rule can skip, a Free zone runs rate limiting and managed rules; it
   # has no Super Bot Fight Mode (http_request_sbfm, Pro and above), and Bot Fight Mode and
   # Workers are outside the phases, so no rule skips them.
   acme_skip_rules = [
     {
       ref         = "acme_challenge_skip"
-      description = "Skip the remaining custom rules, the rate limiting rules and the managed rules on the ACME HTTP-01 challenge path"
-      expression  = format("starts_with(http.request.uri.path, %q)", local.acme_challenge_path)
+      description = "Skip the remaining custom rules, the rate limiting rules and the managed rules on the ACME HTTP-01 challenge path over plain HTTP"
+      expression  = format("not ssl and starts_with(http.request.uri.path, %q)", local.acme_challenge_path)
       action      = "skip"
       enabled     = true
 

@@ -36,12 +36,12 @@ run "rules_cover_every_hostname_without_a_scope" {
 
   assert {
     condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.action, rule.expression]] == [
-      ["acme_challenge_skip", "skip", "starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+      ["acme_challenge_skip", "skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["allowed_countries", "block", "not ip.src.country in {\"ES\" \"PT\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "block", "cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["request_surface", "block", "(not http.request.method in {\"GET\" \"HEAD\" \"POST\"} or lower(http.request.uri.path) in {\"/metrics\" \"/metrics/\"} or starts_with(lower(http.request.uri.path), \"/admin/\") or starts_with(lower(http.request.uri.path), \"/internal/\")) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
     ]
-    error_message = "Without hostnames, each rule must match every hostname and spare the ACME challenge, and each request rule /cdn-cgi/."
+    error_message = "Without hostnames, each caller rule must match every hostname and spare the ACME challenge, and each request rule /cdn-cgi/."
   }
 
   assert {
@@ -70,7 +70,7 @@ run "rules_are_limited_to_the_hostnames_scope" {
 
   assert {
     condition = [for rule in cloudflare_ruleset.custom.rules : [rule.ref, rule.expression]] == [
-      ["acme_challenge_skip", "starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
+      ["acme_challenge_skip", "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["allowed_countries", "http.host in {\"app.example.com\" \"api.example.com\"} and not ip.src.country in {\"ES\"} and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["verified_bots", "http.host in {\"app.example.com\" \"api.example.com\"} and cf.client.bot and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")"],
       ["request_api", "http.host in {\"api.example.com\"} and (not http.request.method in {\"GET\" \"POST\"}) and not starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\") and not starts_with(http.request.uri.path, \"/cdn-cgi/\")"],
@@ -114,7 +114,7 @@ run "acme_skip_rule_skips_the_remaining_custom_rules_rate_limits_and_managed_rul
     condition = (
       cloudflare_ruleset.custom.rules[0].ref == "acme_challenge_skip" &&
       cloudflare_ruleset.custom.rules[0].action == "skip" &&
-      cloudflare_ruleset.custom.rules[0].expression == "starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")" &&
+      cloudflare_ruleset.custom.rules[0].expression == "not ssl and starts_with(http.request.uri.path, \"/.well-known/acme-challenge/\")" &&
       cloudflare_ruleset.custom.rules[0].enabled
     )
     error_message = "The first custom rule must skip on the ACME challenge path of every hostname of the zone."

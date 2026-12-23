@@ -710,7 +710,8 @@ Rule fields:
 ### cloudflare/edge
 
 A zone's edge protection (v3.1.0 or later): the Cloudflare Free Managed Ruleset, a custom rule that
-skips the WAF on the ACME HTTP-01 challenge path (v3.3.0 or later), up to four custom WAF rules of
+skips the remaining custom rules, the rate limits and the managed rules on the ACME HTTP-01
+challenge path over plain HTTP (v3.3.0 or later), up to four custom WAF rules of
 the caller (a country allow-list, an optional block on verified bots, and method and path rules),
 the zone's bot settings, and the SSL mode Full (strict).
 
@@ -767,15 +768,27 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
 
 **Notes:**
 
-- The custom rules, in this order, the caller's (2 to 4) each answering 403 at the edge:
+- The custom rules, in this order; the caller's (items 2 to 4) each answer 403 at the edge:
   1. `acme_challenge_skip` (v3.3.0 or later), the hardening playbook's Step 2 skip (v5.7.0): a
-     request whose path starts with `/.well-known/acme-challenge/`, on any hostname of the zone
-     whatever `hostnames` holds, skips the remaining custom rules (`ruleset = "current"`), the rate
-     limiting rules (`http_ratelimit`) and the managed rules (`http_request_firewall_managed`), and
-     each match is logged. A kamal-proxy name can then be proxied and still renew its Let's Encrypt
-     certificate over HTTP-01. A Free zone has no Super Bot Fight Mode phase to skip, and Bot Fight
-     Mode and Workers are outside the phases a rule skips, so keep `fight_mode` off and no Worker
-     on that path while such a name is proxied.
+     plain-HTTP request (`not ssl`) whose path starts with `/.well-known/acme-challenge/`, on any
+     hostname of the zone whatever `hostnames` holds, skips the remaining custom rules
+     (`ruleset = "current"`), the rate limiting rules (`http_ratelimit`) and the managed rules
+     (`http_request_firewall_managed`), and each match is logged. HTTP-01 validation always
+     starts on port 80 (RFC 8555, section 8.3), so an HTTPS request on that path stays under the
+     managed rules and rate limits. A proxied kamal-proxy name renews its Let's Encrypt
+     certificate over HTTP-01 only if nothing earlier answers that path:
+     - a redirect to HTTPS (Always Use HTTPS, or a redirect rule not sparing the path) runs before
+       this rule and sends the validator where kamal-proxy serves no token;
+     - an Access application on the name runs after the skipped phases and needs its own bypass
+       for the path;
+     - Browser Integrity Check, Security Level and User Agent Blocking are not skipped;
+     - Bot Fight Mode cannot be skipped and Workers are outside the phases a rule skips, so keep
+       `fight_mode` off and no Worker on the path;
+     - a Free zone has no Super Bot Fight Mode; on a Pro or higher zone it still applies to the
+       path, so do not set it to challenge or block definitely automated traffic.
+
+     Check it with `curl -i http://<name>/.well-known/acme-challenge/probe`, which reaches the
+     origin and gets its 404.
   2. `allowed_countries`: blocks every country outside `allowed_countries`, except the ACME HTTP-01
      challenge path (`/.well-known/acme-challenge/`), since Let's Encrypt validates from several
      countries.

@@ -1,6 +1,6 @@
 # Tests that the inputs reject what the zone cannot run: more caller custom rules than the 4 that,
-# with the ACME skip rule, fill the Free plan's 5, a country that is not a two-letter upper-case code, a request rule's hostname outside the
-# module's hostnames, a malformed request rule (path, key, condition or method), a malformed
+# with the ACME skip rule, fill the Free plan's 5, a country that is not a two-letter upper-case
+# code, a request rule's hostname outside the module's hostnames, a malformed request rule (path, key, condition or method), a malformed
 # managed ruleset id, AI bots setting or module hostname. Needs OpenTofu 1.8+ for mock_provider.
 
 mock_provider "cloudflare" {
