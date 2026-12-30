@@ -151,8 +151,8 @@ set_up_incus() {
   # Room beside the jobs' disks for the image, the one being built and the containers that
   # build and test it.
   pool_gb=$(($(blockdev --getsize64 "$(readlink --canonicalize "$pool_device")") / 1000000000))
-  ((places * disk_gb + 30 <= pool_gb)) ||
-    die "$places places of $disk_gb GB and 30 GB for images do not fit the pool of $pool_gb GB"
+  ((places * disk_gb + 20 <= pool_gb)) ||
+    die "$places places of $disk_gb GB and 20 GB for images do not fit the pool of $pool_gb GB"
 
   # LVM gives each container a file system of its own size. A btrfs quota, the alternative, is
   # one Incus's documentation says a container can escape.
@@ -189,6 +189,7 @@ set_up_incus() {
         "boot.autostart": "false",
         "limits.cpu": $cpus,
         "limits.memory": $memory,
+        "limits.processes": "20000",
         "security.idmap.isolated": "true",
         "security.nesting": "true",
         "security.syscalls.intercept.mknod": "true",
@@ -196,7 +197,13 @@ set_up_incus() {
       },
       devices: {
         root: {type: "disk", path: "/", pool: "default", size: $disk},
-        eth0: {type: "nic", name: "eth0", network: "incusbr0", "security.port_isolation": "true"}
+        # Isolation keeps two jobs from talking to each other; filtering keeps a job from taking
+        # over the IP address of another.
+        eth0: {
+          type: "nic", name: "eth0", network: "incusbr0",
+          "security.ipv4_filtering": "true",
+          "security.port_isolation": "true"
+        }
       }
     }')
   incus profile show ci >/dev/null 2>&1 || incus profile create ci --quiet </dev/null
@@ -321,11 +328,12 @@ TOML
 
 config=$(cat)
 [[ $EUID -eq 0 ]] || die "must run as root"
-exec 9>/run/lock/ci-runner-host
-flock --nonblock 9 || die "another run is at work on this host"
+# The reboot holds the same lock, so ask about it first to say which of the two is at work.
 case $(systemctl show --property ActiveState --value ci-runner-reboot.service) in
   activating) die "the host is waiting for its jobs to end so it can reboot; run this again later" ;;
 esac
+exec 9>/run/lock/ci-runner-host
+flock --nonblock 9 || die "another run is at work on this host"
 
 # Root's alone and in memory, since GARM's secrets pass through it, and through the temporary
 # files bash writes here documents to.

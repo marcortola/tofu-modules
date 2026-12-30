@@ -9,12 +9,15 @@ candidate=ci-runner-candidate
 builder=ci-runner-build
 tester=ci-runner-test
 
+# Removes the containers of a build and every job image but the one the jobs start from.
 clean_up() {
   local name
   for name in "$builder" "$tester"; do
     ! incus info "$name" >/dev/null 2>&1 || incus delete --force "$name"
   done
-  ! incus image info "$candidate" >/dev/null 2>&1 || incus image delete "$candidate"
+  incus image list --format json | jq --raw-output --arg alias "$image" '.[]
+    | select(.properties["ci-runner.recipe"] and all(.aliases[]; .name != $alias))
+    | .fingerprint' | xargs --no-run-if-empty --max-args 1 incus image delete
 }
 
 # run_inside <container> <script>
@@ -46,14 +49,13 @@ incus exec "$tester" -- cloud-init status --wait >/dev/null
 run_inside "$tester" "$lib/check-image"
 incus delete --force "$tester"
 
-old=$(fingerprint "$image")
+# The new image never has both names, and clean_up removes the one left without a name.
 new=$(fingerprint "$candidate")
-if [[ -n $old ]]; then
+incus image alias delete "$candidate"
+if [[ -n $(fingerprint "$image") ]]; then
   # One request, so a job always finds an image.
   incus query --request PUT --data "{\"target\": \"$new\"}" "/1.0/images/aliases/$image"
 else
   incus image alias create "$image" "$new"
 fi
-incus image alias delete "$candidate"
-[[ -z $old || $old == "$new" ]] || incus image delete "$old"
 echo "the jobs now start from image ${new:0:12}"

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Empties the image cache when it passes its limit, so that no job fills the system partition
-# by pulling images. The jobs then pull from Docker Hub again.
+# Empties the image cache when it passes its limit; the jobs then pull from Docker Hub again. It
+# runs every minute, so the system partition also has to hold what the jobs pull in that minute.
 set -euo pipefail
 
 limit_bytes=15000000000

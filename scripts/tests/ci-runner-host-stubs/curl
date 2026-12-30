@@ -75,6 +75,7 @@ case "$method $path" in
     [[ $(query 'any(.sets[]; .entity == $id)') == false ]] || refuse "entity has scale sets"
     body=null update ".$first |= map(select(.id != \$id))"
     ;;
+  'GET /scalesets') query .sets ;;
   GET\ */scalesets)
     id=$second
     query '.sets | map(select(.entity == $id))'

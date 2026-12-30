@@ -4,7 +4,7 @@ variable "name" {
 }
 
 variable "ssh_key_resource" {
-  description = "Hetzner Cloud SSH key resource, authorized for the `kamal` user by cloud-init"
+  description = "Hetzner Cloud SSH key resource, authorized for the `kamal` user by cloud-init. Applies only on newly created servers (user_data and ssh_keys are in ignore_changes): a new key does not reach an existing one."
   type        = any
   sensitive   = true
 }

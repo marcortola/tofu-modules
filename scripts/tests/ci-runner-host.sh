@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Tests for scripts/ci-runner-host with op, ssh, curl and sleep stubbed on PATH
+# Tests for scripts/ci-runner-host with op, ssh, curl, incus, systemctl and sleep stubbed on PATH
 # (ci-runner-host-stubs/): no 1Password, server or network access. The ssh stub runs the host's
-# own GARM code against a stubbed API, so adding, replacing and removing are tested end to end;
-# what the host's half does to the operating system needs a real server.
+# own GARM code against a stubbed API, so adding, replacing and removing are tested end to end.
+# Programs the host runs by itself are tested one by one; what the host's half does to the
+# operating system needs a real server.
 #
 #   bash scripts/tests/ci-runner-host.sh
 #
@@ -278,6 +279,62 @@ done
 wait
 assert_absent "$case_dir/overlap"
 [[ $(wc -l <"$case_dir/created") -eq 3 ]] || fail "not every container was created"
+
+# host_program <name>: makes a copy of the program in the case's host that keeps to that host.
+host_program() {
+  sed --expression "s|/usr/local/lib/ci-runner|$STUB_HOST|g" \
+    --expression "s|/run/lock|$STUB_HOST|g" \
+    --expression "s|/etc/ci-runner/garm-admin-password|$STUB_HOST/password|g" \
+    "$here/../ci-runner-host.d/root/usr/local/lib/ci-runner/$1" >"$STUB_HOST/$1"
+}
+
+new_case reboot_waits_for_a_running_install
+run
+rm -f "$STUB_LOG/writes"
+host_program garm-api
+host_program reboot-when-idle
+exec 8>"$STUB_HOST/ci-runner-host"
+flock 8
+PATH="$stubs:$PATH" bash "$STUB_HOST/reboot-when-idle" 8>&- &
+sleep 1
+assert_absent "$STUB_LOG/writes"
+assert_absent "$STUB_LOG/systemctl.argv"
+exec 8>&-
+wait $! || fail "the reboot failed after the install"
+assert_garm '[.sets[].enabled]' '[false,false,false]'
+assert_has "$STUB_LOG/systemctl.argv" "reboot"
+
+# build_image [<text>]: rebuilds the job image over an old one; the incus command that contains
+# the text fails.
+build_image() {
+  host_program build-image
+  touch "$STUB_HOST/job-image" "$STUB_HOST/check-image"
+  echo '[{"fingerprint": "old", "aliases": [{"name": "ci-runner"}],
+    "properties": {"ci-runner.recipe": "stub"}},
+    {"fingerprint": "ubuntu", "aliases": [], "properties": {}}]' >"$STUB_HOST/images.json"
+  [[ $# -eq 0 ]] || echo "$1" >"$STUB_HOST/incus-fails"
+  rc=0
+  PATH="$stubs:$PATH" bash "$STUB_HOST/build-image" >"$case_dir/out" 2>&1 || rc=$?
+}
+
+# assert_images <expected>: the images left, each with its aliases.
+assert_images() {
+  local actual
+  actual=$(jq --compact-output '[.[] | [.fingerprint, .aliases[].name]]' "$STUB_HOST/images.json")
+  [[ $actual == "$1" ]] || fail "the images are $actual, expected $1"
+}
+
+new_case new_image_replaces_the_old_one
+build_image
+assert_rc 0
+assert_images '[["ubuntu"],["new","ci-runner"]]'
+
+for step in "exec ci-runner-test" "image alias delete" "--request PUT"; do
+  new_case "old_image_stays_when_a_build_stops_at: $step"
+  build_image "$step"
+  assert_rc 1
+  assert_images '[["old","ci-runner"],["ubuntu"]]'
+done
 
 new_case usage_without_a_file
 rc=0

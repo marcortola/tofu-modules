@@ -29,22 +29,41 @@ run "shared_cloud_init_is_the_golden_without_docker" {
   command = plan
 
   assert {
-    condition = yamldecode(local.shared_cloud_config) == merge(
-      yamldecode(file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")),
-      {
-        users = [
-          "default",
-          merge(
-            yamldecode(file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")).users[1],
-            { groups = ["sudo"] },
+    condition = local.shared_cloud_config == replace(
+      replace(
+        replace(
+          replace(
+            replace(
+              file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden"),
+              "      - docker\n",
+              ""
+            ),
+            "  - docker.io\n",
+            ""
           ),
-        ]
-        packages = [
-          "apt-transport-https", "ca-certificates", "curl", "git", "htop", "ntpsec", "unattended-upgrades",
-        ]
-        write_files = slice(yamldecode(file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")).write_files, 0, 3)
-        runcmd      = slice(yamldecode(file("${path.module}/../../../cloudinit/testdata/shared-v3.0.0.golden")).runcmd, 0, 2)
-      },
+          "  - ntp\n",
+          "  - ntpsec\n"
+        ),
+        join("\n", [
+          "  - path: /etc/docker/daemon.json",
+          "    content: |",
+          "      {",
+          "        \"log-driver\": \"json-file\",",
+          "        \"log-opts\": {",
+          "          \"max-size\": \"10m\",",
+          "          \"max-file\": \"3\"",
+          "        }",
+          "      }",
+          "",
+        ]),
+        ""
+      ),
+      join("\n", [
+        "  - wget https://github.com/bcicen/ctop/releases/download/v0.7.7/ctop-0.7.7-linux-amd64 -O /usr/local/bin/ctop",
+        "  - chmod +x /usr/local/bin/ctop",
+        "",
+      ]),
+      ""
     )
     error_message = "The shared cloud-init must be v3.0.0's without the docker group, docker.io, daemon.json and ctop, and with ntpsec."
   }

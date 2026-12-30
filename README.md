@@ -1306,9 +1306,9 @@ change it prints `no changes`. `ssh` and `op` come from the caller's `PATH`, and
 {
   "host": "203.0.113.20",
   "onepassword_account": "acme.1password.com",
-  "places": 6,
+  "places": 4,
   "cpus": 4,
-  "memory_gib": 7,
+  "memory_gib": 2,
   "disk_gb": 25,
   "scale_set": "acme-ci",
   "entities": [
@@ -1358,7 +1358,9 @@ GitHub, so let one job run before deleting the old key there.
 [Incus](https://linuxcontainers.org/incus/) container for each, which is deleted when the job
 ends. Inside, a job has its own Docker, Nix, Node, yarn, pnpm and PHP, and `sudo`. It reaches the
 internet and, on the host, DNS, GARM and a cache of Docker Hub's images: no private or link-local
-address, so not Hetzner's metadata either, and no other job.
+address, so not Hetzner's metadata either, and no other job. On the network the jobs share, each
+one's port is isolated from the others' and lets out only what carries the job's own MAC and IP
+address, so a job cannot take over another's IP address.
 
 > [!WARNING]
 > Containers share the host's kernel, so a job that breaks out of its container reaches the other
@@ -1374,7 +1376,7 @@ address, so not Hetzner's metadata either, and no other job.
   the host stops taking jobs at 03:00, waits up to 90 minutes for the running ones and reboots;
   jobs wait on GitHub meanwhile. After 90 minutes it takes jobs again, leaves
   `ci-runner-reboot.service` failed and tries the next night.
-- It empties the image cache when it passes 15 GB.
+- It checks the image cache every minute and empties it when it passes 15 GB.
 
 `ssh -p 937 kamal@<server-ip> systemctl --failed` lists what went wrong, and
 `sudo journalctl --unit <unit>` says why.
@@ -1385,6 +1387,6 @@ Before destroying a server, run the command with `"entities": []`; otherwise Git
 scale sets, and a new host cannot create them under the same name until each is deleted in the
 organization's or repository's runner settings.
 
-**Sizes.** The jobs' disks plus 30 GB for the images have to fit the server's disk minus 40 GB,
+**Sizes.** The jobs' disks plus 20 GB for the images have to fit the server's disk minus 40 GB,
 and the script refuses a configuration that does not. A changed limit applies to the jobs that
 start after it.

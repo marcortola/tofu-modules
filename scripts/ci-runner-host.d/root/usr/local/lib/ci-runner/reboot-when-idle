@@ -17,6 +17,11 @@ busy() {
   [[ -n $containers || $image == activating ]]
 }
 
+# A run of ci-runner-host ends first, and none starts until the reboot.
+exec 9>/run/lock/ci-runner-host
+flock 9
+SECONDS=0
+
 garm_login
 garm_get /scalesets | jq '.[] | select(.enabled) | .id' | while read -r id; do
   echo '{"enabled": false}' | garm_send PUT "/scalesets/$id" >/dev/null
