@@ -892,13 +892,14 @@ case and hold none of `&`, `<`, `>`, `"` and `\`.
   replaces a ruleset whose name changes: an imported entrypoint with another name is deleted and
   created again on the first apply, which leaves its phase without rules for that moment.
 - Bot settings: `ai_bots_protection` (Cloudflare's rule against AI scrapers and crawlers),
-  `fight_mode` (Bot Fight Mode) and `is_robots_txt_managed` apply to the whole zone. Bot Fight Mode is off by default: no rule
-  can skip it, and it challenges scripted API clients. The settings the dashboard owns, such as
-  `enable_js`, which a Free zone cannot turn off, are in `ignore_changes`. `is_robots_txt_managed`
-  (v3.5.0 or later; Cloudflare's managed robots.txt) is `false` by default, as before, so the first
-  apply and every later plan turn a zone's managed robots.txt off unless it is `true`. Provider v5
-  defaults `ai_bots_migration_opt_out` to `false`, so a plan turns it back off when Cloudflare sets
-  it. Destroying the module changes no bot setting: the provider deletes none.
+  `fight_mode` (Bot Fight Mode) and `is_robots_txt_managed` apply to the whole zone. Bot Fight Mode
+  is off by default: no rule can skip it, and it challenges scripted API clients. The settings the
+  dashboard owns, such as `enable_js`, which a Free zone cannot turn off, are in `ignore_changes`.
+  `is_robots_txt_managed` (v3.5.0 or later; Cloudflare's managed robots.txt) is `false` by default,
+  as before, so the first apply and every later plan turn a zone's managed robots.txt off unless it
+  is `true`. Provider v5 defaults `ai_bots_migration_opt_out` to `false`, so a plan turns it back
+  off when Cloudflare sets it. Destroying the module changes no bot setting: the provider deletes
+  none.
 - SSL: Full (strict) makes Cloudflare verify the origin's certificate against the requested name, so
   every proxied hostname of the zone needs a valid origin certificate, or it answers 526. Set
   `manage_ssl = false` for a zone whose SSL setting another root manages. Provider v5 deletes no
