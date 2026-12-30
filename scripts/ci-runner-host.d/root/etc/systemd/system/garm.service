@@ -1,0 +1,29 @@
+[Unit]
+Description=GitHub Actions Runner Manager
+# GARM listens on the address of Incus's bridge, which exists once Incus is up, and starts no
+# job without the firewall.
+Wants=incus.service network-online.target
+Requires=ci-runner-firewall.service
+After=incus.service network-online.target ci-runner-firewall.service
+StartLimitIntervalSec=0
+
+[Service]
+User=garm
+# The configuration holds the database passphrase: only root can read the file, and GARM gets
+# a copy that lives as long as the service.
+LoadCredential=garm.toml:/etc/ci-runner/garm.toml
+ExecStartPre=+/usr/local/lib/ci-runner/delete-stopped-jobs
+# The bridge learns the sender of an LLDP frame before any firewall rule sees it.
+ExecStartPre=+/usr/bin/ip link set dev incusbr0 type bridge no_linklocal_learn 1
+ExecStart=/usr/local/bin/garm --config %d/garm.toml
+Restart=always
+RestartSec=5
+StateDirectory=garm
+StateDirectoryMode=0700
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

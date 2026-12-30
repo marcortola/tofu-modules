@@ -1,0 +1,11 @@
+[Unit]
+Description=Reboot for updates once no CI job runs
+ConditionPathExists=/run/reboot-required
+Wants=garm.service
+After=garm.service
+# Giving up lets the scale sets take jobs again; the timer tries the next night.
+OnFailure=ci-runner-resume.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ci-runner/reboot-when-idle

@@ -1,0 +1,8 @@
+#!/bin/bash
+# Deletes the job containers a power loss left behind. They never start again, and each would
+# hold one of the host's places. Runs before GARM starts, so none of them is being created.
+set -euo pipefail
+
+incus list --project runners --format json | jq --raw-output \
+  '.[] | select(.status == "Stopped") | .name' |
+  xargs --no-run-if-empty incus delete --project runners

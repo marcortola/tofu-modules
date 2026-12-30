@@ -1,0 +1,22 @@
+#!/bin/bash
+# Runs in a container started from a new job image, before any job gets that image: does what a
+# job does with Docker and Nix, as the user of the jobs.
+set -euo pipefail
+
+systemctl is-system-running --wait >/dev/null || true
+sudo --login --user runner bash -euo pipefail <<'JOB'
+cd "$(mktemp -d)"
+printf 'FROM alpine:3\nRUN echo built > /result\n' > Dockerfile
+docker build --quiet --tag check . > /dev/null
+[[ $(docker run --rm check cat /result) == built ]]
+
+out=$(nix build --impure --no-link --print-out-paths --expr 'derivation {
+  name = "check"; system = builtins.currentSystem; builder = "/bin/sh"; args = [ "-c" "echo built > $out" ];
+}')
+[[ $(cat "$out") == built ]]
+
+node --version
+yarn --version
+pnpm --version
+php --version
+JOB

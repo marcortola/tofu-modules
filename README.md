@@ -2,7 +2,8 @@
 
 Reusable OpenTofu modules for provisioning infrastructure on **Hetzner Cloud** with **Cloudflare** integration.
 Roots keep their state in Cloudflare R2 ([docs/state-backend.md](docs/state-backend.md)) and run plans and
-applies locally through [`tofu-local`](#tofu-local).
+applies locally through [`tofu-local`](#tofu-local). [`ci-runner-host`](#ci-runner-host) turns a
+[hetzner/ci-runner](#hetznerci-runner) server into a host of GitHub Actions runners.
 
 ## Prerequisites
 
@@ -24,6 +25,7 @@ applies locally through [`tofu-local`](#tofu-local).
 | [hetzner/firewall](#hetznerfirewall)                 | Ingress firewall rules                              |
 | [hetzner/server-stateful](#hetznerserver-stateful)   | Database servers with delete protection and backups |
 | [hetzner/server-stateless](#hetznerserver-stateless) | Web/app servers (ephemeral)                         |
+| [hetzner/ci-runner](#hetznerci-runner)               | Host of ephemeral GitHub Actions runners (v3.5.0+)  |
 | [hetzner/object-storage](#hetznerobject-storage)     | S3-compatible buckets                               |
 | [cloudflare/dns](#cloudflaredns)                     | DNS records                                         |
 | [cloudflare/auth](#cloudflareauth)                   | Worker-based HTTP auth and noindex headers          |
@@ -449,6 +451,67 @@ module "worker" {
 - `public_net` (IPv4 on, IPv6 off) is in `ignore_changes` (v1.15.0 or later): the hcloud
   provider does not read it back into state, so an imported server would otherwise plan
   an in-place update that powers the server off and on
+
+---
+
+### hetzner/ci-runner
+
+A Debian 13 server for ephemeral GitHub Actions runners, v3.5.0 or later. The module creates the
+server, splits its disk and closes it to everything but SSH;
+[`ci-runner-host`](#ci-runner-host) then installs what runs the jobs.
+
+```hcl
+module "ci_runner" {
+  source = "git::https://github.com/marcortola/tofu-modules.git//modules/hetzner/ci-runner?ref=v3.5.0"
+
+  name             = "acme"
+  type             = "cpx32"
+  ssh_key_resource = hcloud_ssh_key.default
+  ssh_source_ips   = ["203.0.113.10/32"]
+
+  # Optional
+  zone = "nbg1"
+}
+```
+
+| Variable           | Required | Default | Description                                               |
+|--------------------|----------|---------|-----------------------------------------------------------|
+| `name`             | yes      | -       | Name identifier; the server is `<name>-ci-runner`         |
+| `type`             | yes      | -       | Server type (x86), with a disk larger than 80 GB          |
+| `ssh_key_resource` | yes      | -       | hcloud_ssh_key resource, authorized for `kamal`           |
+| `ssh_source_ips`   | yes      | -       | CIDR blocks allowed on port 937 (SSH), the only open port |
+| `zone`             | no       | `nbg1`  | Datacenter                                                |
+
+| Output      | Description         |
+|-------------|---------------------|
+| `server_ip` | Public IPv4 address |
+
+**Notes:**
+
+- The server has a public address and no private network, and the module offers no way to add
+  one: a job runs whatever its workflow says, and a private network is where databases listen
+- It shares the user, SSH, IPv6 and update settings of [Server Configuration](#server-configuration)
+  with the other servers, but installs no Docker, whose iptables rules would drop the traffic of
+  the jobs' containers. Each job has a Docker of its own
+- There are no backups and no delete protection: everything on the server can be built again
+- `user_data`, `ssh_keys` and `public_net` are in `ignore_changes`, so a new cloud-init or key
+  only reaches newly created servers
+- A larger `type` keeps the disk's size (`keep_disk`). For more disk, create another server
+
+**How first boot splits the disk:** cloud-init runs
+[partition-disk.sh](modules/hetzner/ci-runner/cloudinit/partition-disk.sh), with cloud-init's own
+growth of the system partition turned off. The script makes the system partition 40 GB and the
+rest of the disk one empty partition, labelled `ci-runner-incus`, which `ci-runner-host` gives to
+Incus as an LVM storage pool. Each job's container gets a file system of a fixed size in that
+pool, so a job that fills its disk stops alone. Hetzner's image grows the system partition over
+the whole disk before cloud-init starts, but not its file system, so the script can still shrink
+the partition back to 40 GB.
+
+**Why it is safe to run again:** cloud-init runs the script on every boot. It never shrinks a file
+system, and never moves or formats a partition. It looks for the label first, so a disk already
+split is left as it is, and a first boot cut halfway is completed by the next. When the system's
+file system is already larger than 40 GB, it changes nothing and says so in cloud-init's log, and
+`ci-runner-host` refuses the server.
 
 ---
 
@@ -1070,10 +1133,10 @@ Application fields:
 
 All servers are provisioned with cloud-init that:
 
-- Creates a `kamal` user (UID 1000) with Docker and sudo access
+- Creates a `kamal` user (UID 1000) with sudo access, and Docker access where there is Docker
 - Configures SSH on **port 937** (not 22)
 - Disables root login and password authentication
-- Installs Docker, git, curl, htop, ntp
+- Installs Docker (not on [hetzner/ci-runner](#hetznerci-runner)), git, curl, htop, ntp
 - Enables unattended security upgrades
 - Disables IPv6
 - Sets default Docker container log rotation (see [Docker log rotation](#docker-log-rotation))
@@ -1087,10 +1150,10 @@ ssh -p 937 kamal@<server-ip>
 ### Extra kamal keys
 
 `kamal` gets `ssh_key_resource`'s key, which is also the server's Hetzner `ssh_keys` entry.
-Both server modules take an optional `additional_ssh_authorized_keys` list (v1.14.0 or later)
-to authorize more keys for `kamal`, for example a personal key next to a CI-only
-`ssh_key_resource`. Each entry must be a single line starting with `ssh-`, with no newline,
-so wrap `file()` in `trimspace()`. Cloud-init writes them to `kamal`'s `ssh_authorized_keys`
+`server-stateless` and `server-stateful` take an optional `additional_ssh_authorized_keys`
+list (v1.14.0 or later) to authorize more keys for `kamal`, for example a personal key next to
+a CI-only `ssh_key_resource`. Each entry must be a single line starting with `ssh-`, with no
+newline, so wrap `file()` in `trimspace()`. Cloud-init writes them to `kamal`'s `ssh_authorized_keys`
 after `ssh_key_resource`'s key, in list order.
 
 The keys go through cloud-init only, never the server's `ssh_keys`, so they only take
@@ -1101,8 +1164,9 @@ the rendered cloud-init unchanged.
 
 ### Audit account
 
-Both server modules take an optional `audit_ssh_public_key` (v1.11.0 or later). It must
-be a single line starting with `ssh-`, with no newline, so wrap `file()` in `trimspace()`.
+`server-stateless` and `server-stateful` take an optional `audit_ssh_public_key` (v1.11.0 or
+later). It must be a single line starting with `ssh-`, with no newline, so wrap `file()` in
+`trimspace()`.
 When it is set, cloud-init also:
 
 - Creates an `audit` user with a locked password, shell `/bin/sh`, no supplementary groups and no sudo
@@ -1126,7 +1190,8 @@ With the variable unset, cloud-init adds no `audit` user and keeps `AllowUsers k
 
 ### Docker log rotation
 
-From v3.0.0, cloud-init writes `/etc/docker/daemon.json`:
+From v3.0.0, cloud-init writes `/etc/docker/daemon.json` on `server-stateless` and
+`server-stateful`:
 
 ```json
 {
@@ -1227,3 +1292,116 @@ branch, and applies the saved plan it shows after a "yes" typed at a terminal. `
 the caller's `PATH`.
 The backend and encryption blocks, the env file format, the credentials and the recovery steps are
 in [docs/state-backend.md](docs/state-backend.md).
+
+## ci-runner-host
+
+Installs and updates a host of ephemeral GitHub Actions runners, over SSH, on a server of the
+[hetzner/ci-runner](#hetznerci-runner) module (v3.5.0 or later):
+
+```sh
+nix run github:marcortola/tofu-modules/<tag>#ci-runner-host -- <configuration file>
+```
+
+The first run takes about fifteen minutes and ends with a reboot into a newer kernel. Run the same
+command after changing the configuration or this repository's version; when there is nothing to
+change it prints `no changes`. `ssh` and `op` come from the caller's `PATH`, and `ssh` needs a key
+`kamal` accepts and the host in its known hosts.
+
+```json
+{
+  "host": "203.0.113.20",
+  "onepassword_account": "acme.1password.com",
+  "places": 3,
+  "cpus": 4,
+  "memory_gib": 2,
+  "disk_gb": 25,
+  "scale_set": "acme-ci",
+  "entities": [
+    {
+      "organization": "acme",
+      "app_id": 123456,
+      "installation_id": 12345678,
+      "private_key": "op://CI/acme runner app/private key"
+    },
+    {
+      "account": "a-person",
+      "repositories": ["website", "tools"],
+      "app_id": 234567,
+      "installation_id": 23456789,
+      "private_key": "op://CI/a-person runner app/private key"
+    }
+  ]
+}
+```
+
+| Field                         | Description                                                             |
+|-------------------------------|-------------------------------------------------------------------------|
+| `host`                        | The server's address, the module's `server_ip`                          |
+| `onepassword_account`         | 1Password account that holds the keys                                   |
+| `places`                      | Jobs the host runs at once, across all the entities                     |
+| `cpus`, `memory_gib`          | Limits of each job                                                      |
+| `disk_gb`                     | Disk of each job, 25 when absent                                        |
+| `scale_set`                   | Name of the scale set in each entity, the workflows' `runs-on`          |
+| `organization`                | A GitHub organization: one scale set, for all its repositories          |
+| `account`, `repositories`     | A personal account: one scale set in each repository listed             |
+| `app_id`, `installation_id`   | The entity's GitHub App                                                 |
+| `private_key`                 | 1Password reference of the App's private key, in PEM form               |
+
+**The GitHub App.** Each organization or account has its own App, installed on it, without a
+webhook. An organization's App needs the organization permission "Self-hosted runners: Read and
+write"; a personal account's App needs the repository permissions "Administration: Read and
+write" and "Metadata: Read-only" on the repositories listed. The App ID is on the App's settings
+page and the installation ID at the end of the URL of the installation's settings.
+
+**Keys.** The script reads each key with `op read` and sends it on SSH's standard input: it is
+never in an argument, a file on the workstation or the output. On the host, GARM keeps it in its
+database, encrypted with a passphrase only root can read. To replace a key, store the new one in
+1Password under the same reference and run the command again. GARM accepts a key without asking
+GitHub, so let one job run before deleting the old key there.
+
+**What the host runs.** [GARM](https://github.com/cloudbase/garm) listens for jobs and starts an
+[Incus](https://linuxcontainers.org/incus/) container for each, which is deleted when the job
+ends. Inside, a job has its own Docker, Nix, Node, yarn, pnpm and PHP, and `sudo`. It reaches the
+internet and, on the host, DNS, GARM and a cache of Docker Hub's images: no private or link-local
+address, so not Hetzner's metadata either, and no other job. On the network the jobs share, each
+one's port is isolated from the others' and lets out only what carries the job's own MAC and IP
+address, so a job cannot take over another's address.
+A container that restarts loses the network: a job cannot come back under another address.
+
+> [!WARNING]
+> Containers share the host's kernel, so a job that breaks out of its container reaches the other
+> jobs and the Apps' keys. Use the host for repositories whose authors are trusted: never for a
+> public repository that runs workflows of pull requests from forks.
+
+**What the host does on its own:**
+
+- Every Sunday it builds the job image again. The new image replaces the old one only after a
+  container started from it has run Docker and Nix; a failure keeps the old image and leaves
+  `ci-runner-image.service` failed.
+- It installs Debian's security updates and, from backports, the kernel. When one needs a reboot,
+  the host stops taking jobs at 03:00, waits up to 90 minutes for the running ones and reboots;
+  jobs wait on GitHub meanwhile. After 90 minutes it takes jobs again, leaves
+  `ci-runner-reboot.service` failed and tries the next night.
+- It checks the image cache every minute and empties it when it passes 15 GB.
+
+`ssh -p 937 kamal@<server-ip> systemctl --failed` lists what went wrong, and
+`sudo journalctl --unit <unit>` says why.
+
+**Removing.** An entity or repository dropped from the configuration loses its scale set, once its
+running jobs end. Run the command before uninstalling its App, which GARM needs to tell GitHub.
+Before destroying a server, run the command with `"entities": []`; otherwise GitHub keeps the
+scale sets, and a new host cannot create them under the same name until each is deleted in the
+organization's or repository's runner settings.
+
+**Sizes.** The jobs' disks plus 20 GB for the images have to fit the server's disk minus 40 GB, and
+the jobs' memory plus 1 GiB for the host the server's memory; the script refuses a configuration
+that does not. The weekly build of the image uses one more job's memory while it runs. Each job can
+have 20,000 processes and the host about 8,000 per GiB of its memory: on a server with less than
+2.5 GiB for each place, hostile jobs can together leave the host unable to start a process until
+they end.
+
+**Changing the limits.** A changed CPU or memory limit applies at once, to running jobs too, so
+lower it while none runs. The script cannot lower `places` below the jobs running at that moment.
+
+**The first job.** GitHub's first list of runner downloads for a repository just added can come
+empty. GARM asks again after two minutes, so that repository's first job may wait that long.

@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the size of the image cache every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+# systemd's default lets a minute become two.
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

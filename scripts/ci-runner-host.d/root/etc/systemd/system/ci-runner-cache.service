@@ -1,0 +1,6 @@
+[Unit]
+Description=Keep the image cache within its size
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ci-runner/limit-cache

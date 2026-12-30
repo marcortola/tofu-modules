@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stub systemctl: no unit is active, and nothing happens.
+set -euo pipefail
+
+echo "$*" >>"$STUB_LOG/systemctl.argv"
+[[ $1 != show ]] || echo inactive

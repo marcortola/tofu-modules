@@ -14,7 +14,9 @@ users:
     lock_passwd: true
     shell: /bin/bash
     groups:
+%{ if install_docker ~}
       - docker
+%{ endif ~}
       - sudo
     sudo:
       - ALL=(ALL) NOPASSWD:ALL
@@ -37,9 +39,11 @@ packages:
   - curl
   - git
   - htop
-  - ntp
+  - ${ntp_package}
   - unattended-upgrades
+%{ if install_docker ~}
   - docker.io
+%{ endif ~}
 
 write_files:
   - path: /etc/apt/apt.conf.d/20auto-upgrades
@@ -80,6 +84,7 @@ write_files:
       MaxAuthTries 3
       AllowAgentForwarding no
       AllowUsers kamal%{ if audit_ssh_public_key != null } audit%{ endif }
+%{ if install_docker ~}
   - path: /etc/docker/daemon.json
     content: |
       {
@@ -89,12 +94,15 @@ write_files:
           "max-file": "3"
         }
       }
+%{ endif ~}
 
 runcmd:
   - apt-get remove -y --purge snapd snap
   - systemctl restart sshd
+%{ if install_docker ~}
   - wget https://github.com/bcicen/ctop/releases/download/v0.7.7/ctop-0.7.7-linux-amd64 -O /usr/local/bin/ctop
   - chmod +x /usr/local/bin/ctop
+%{ endif ~}
 
 power_state:
   delay: "now"

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Stub incus: images and their aliases in STUB_HOST/images.json; no container is ever there. The
+# command that contains the text in STUB_HOST/incus-fails fails.
+# shellcheck disable=SC2016 # jq expands its variables.
+set -euo pipefail
+
+db=$STUB_HOST/images.json
+if [[ -e $STUB_HOST/incus-fails && $* == *"$(<"$STUB_HOST/incus-fails")"* ]]; then
+  exit 1
+fi
+
+# update <jq filter> <args>...
+update() {
+  local new
+  new=$(jq "${@:2}" "$1" "$db")
+  printf '%s\n' "$new" >"$db"
+}
+
+case $* in
+  info\ *) exit 1 ;;
+  'image list '*) cat "$db" ;;
+  'image info '*) jq --exit-status --arg name "$3" 'any(.[].aliases[]; .name == $name)' "$db" ;;
+  'image alias delete '*) update '.[].aliases |= map(select(.name != $name))' --arg name "$4" ;;
+  'image alias create '*)
+    update '(.[] | select(.fingerprint == $image)).aliases += [{name: $name}]' \
+      --arg name "$4" --arg image "$5"
+    ;;
+  'image delete '*)
+    update 'map(select(.fingerprint != $name and all(.aliases[]; .name != $name)))' --arg name "$3"
+    ;;
+  'query --request PUT '*/1.0/images/aliases/*)
+    update '.[].aliases |= map(select(.name != $name))
+      | (.[] | select(.fingerprint == $to.target)).aliases += [{name: $name}]' \
+      --arg name "${6##*/}" --argjson to "$5"
+    ;;
+  'publish '*' --alias '*)
+    update '. += [{fingerprint: "new", aliases: [{name: $name}],
+      properties: {"ci-runner.recipe": "stub"}}]' --arg name "$5"
+    ;;
+  'launch '* | 'exec '* | 'file push '* | 'stop '* | 'delete '* | 'list --project runners '*) ;;
+  *) exit 64 ;;
+esac

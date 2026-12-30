@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Stub op: `op read --account A op://Vault/item/field` prints the file of that name in
+# STUB_VAULT, and fails like a denied prompt when there is none.
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$STUB_LOG/op.argv"
+[[ $# -eq 4 && $1 == read && $2 == --account && $3 == my.1password.eu ]] || exit 64
+reference=${4#op://}
+cat "$STUB_VAULT/${reference//\//_}" 2>/dev/null || {
+  echo "[ERROR] item not found" >&2
+  exit 1
+}

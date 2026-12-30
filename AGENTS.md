@@ -11,8 +11,11 @@ backend and `tofu-local`.
   `tests/`.
 - `versions.tf` requires OpenTofu `>= 1.10.0` and constrains each provider it declares with
   `~>`. Modules hold no lock file.
-- Both server modules render the shared cloud-init in `cloudinit/`: `shared.tpl` through
-  `templatefile()` as the first cloud-config part, `server.yml` as the second.
+- The three server modules render `cloudinit/shared.tpl` through `templatefile()` as the first
+  cloud-config part. `server.yml` is the second part of `server-stateless` and `server-stateful`;
+  `ci-runner`, which runs no Docker, has its own.
+- `scripts/ci-runner-host.d/` is what `ci-runner-host` copies to a server: `root/` is laid out as
+  the server's file system, and `converge` installs it.
 - Content stays project-neutral: no consumer project's name in code, docs, commits or PRs.
 
 ## Hardening playbook
@@ -51,8 +54,9 @@ implements version 5.7.0's Step 2 skip of the ACME HTTP-01 challenge path.
 CI (`.github/workflows/validate.yml`) runs, per module, `tofu init -backend=false` and
 `tofu validate`, plus `tofu test` in each module that has `tests/*.tftest.hcl`;
 `tofu fmt -check -recursive` at the root; all three in `examples/r2-root`; and shellcheck plus
-`scripts/tests/tofu-local.sh` for `tofu-local`. Run the checks a change reaches before pushing,
-with the devShell's OpenTofu (`direnv allow` or `nix develop`) or a native one.
+`scripts/tests/<name>.sh` for each of `tofu-local` and `ci-runner-host`. Run the checks a change
+reaches before pushing, with the devShell's OpenTofu (`direnv allow` or `nix develop`) or a
+native one.
 
 ## Releases
 

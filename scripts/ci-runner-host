@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+# Install or update a host of ephemeral GitHub Actions runners over SSH.
+#
+#   ci-runner-host <configuration file>
+#
+# The host is a server of the hetzner/ci-runner module. The same command installs it, updates it
+# and replaces a key; a second run changes nothing. README.md, "ci-runner-host", documents the
+# JSON configuration file and what the host runs.
+#
+# This half runs on the operator's workstation. It checks the configuration, reads each GitHub
+# App's private key from 1Password, copies ci-runner-host.d/ to the host and runs its converge
+# there. The keys go from op to this shell's memory and from there to the host on SSH's standard
+# input: no key ever reaches an argument, a file or this script's output.
+#
+# Exit status: 0 done, 1 refused or failed, 2 usage.
+set -euo pipefail
+
+prog=ci-runner-host
+
+die() {
+  echo "$prog: $*" >&2
+  exit 1
+}
+
+usage() {
+  echo "usage: $prog <configuration file>" >&2
+  exit 2
+}
+
+# Tracing would print every expanded command line; refuse it so no one extends this script
+# into leaking a key.
+case $- in
+  *x*)
+    echo "$prog: refusing to run with xtrace on" >&2
+    exit 1
+    ;;
+esac
+
+[[ $# -eq 1 && $1 != -* ]] || usage
+config_file=$1
+
+for tool in jq op ssh tar; do
+  command -v "$tool" >/dev/null || die "$tool is not on PATH"
+done
+[[ -f $config_file ]] || die "$config_file not found"
+
+# Prints one line per problem, naming the field and never its value: a key pasted in place of
+# its reference must not reach the terminal.
+problems() {
+  jq --raw-output '
+    def whole($min; $max): type == "number" and . == floor and . >= $min and . <= $max;
+    def matches($regex): type == "string" and test($regex);
+    def unknown($known): (keys - $known)[] | "has an unknown field \(tojson)";
+    def owner: "^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$";
+
+    def entity:
+      if type != "object" then "is not an object" else
+        unknown(["organization", "account", "repositories", "app_id", "installation_id", "private_key"]),
+        (if has("organization") == has("account") then "needs either organization or account"
+        elif has("organization") then
+          (select(.organization | matches(owner) | not) | "organization is not a GitHub name"),
+          (select(has("repositories")) | "an organization takes no repositories")
+        else
+          (select(.account | matches(owner) | not) | "account is not a GitHub name"),
+          (select(.repositories | (type == "array" and length > 0
+            and all(.[]; matches("^[A-Za-z0-9._-]{1,100}$"))) | not)
+            | "repositories is not a list of repository names")
+        end),
+        (select(.app_id | whole(1; 1e15) | not) | "app_id is not a number"),
+        (select(.installation_id | whole(1; 1e15) | not) | "installation_id is not a number"),
+        (select(.private_key | matches("^op://[^/[:cntrl:]]+/[^/[:cntrl:]]+/[^[:cntrl:]]+$") | not)
+          | "private_key is not an op:// reference")
+      end;
+
+    if type != "object" then "the file is not an object" else
+      unknown(["host", "onepassword_account", "places", "cpus", "memory_gib", "disk_gb",
+        "scale_set", "entities"]),
+      (select(.host | matches("^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$") | not)
+        | "host is not an address or a host name"),
+      (select(.onepassword_account | matches("^[A-Za-z0-9][A-Za-z0-9.-]*$") | not)
+        | "onepassword_account is not a sign-in address or an ID"),
+      (select(.places | whole(1; 100) | not) | "places is not a number from 1 to 100"),
+      (select(.cpus | whole(1; 256) | not) | "cpus is not a number from 1 to 256"),
+      (select(.memory_gib | whole(1; 1024) | not) | "memory_gib is not a number from 1 to 1024"),
+      (select(has("disk_gb")) | select(.disk_gb | whole(10; 1000) | not)
+        | "disk_gb is not a number from 10 to 1000"),
+      (select(.scale_set | matches("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$") | not)
+        | "scale_set is not a name of letters, digits, hyphens and underscores"),
+      (if (.entities | type) != "array" then "entities is not a list"
+      else
+        (.entities | to_entries[] | "entities[\(.key)]: \(.value | entity)"),
+        (.entities | map(objects | .organization // .account | strings | ascii_downcase)
+          | group_by(.)[] | select(length > 1) | "entities names \(.[0]) twice"),
+        (.entities[] | objects | .account as $account | .repositories | arrays
+          | map(strings | ascii_downcase) | group_by(.)[] | select(length > 1)
+          | "a repository is listed twice")
+      end)
+    end' "$config_file"
+}
+
+found=$(problems 2>/dev/null) || die "$config_file is not valid JSON"
+if [[ -n $found ]]; then
+  while IFS= read -r problem; do
+    echo "$prog: $config_file: $problem" >&2
+  done <<<"$found"
+  exit 1
+fi
+
+self=$(readlink -f "${BASH_SOURCE[0]}")
+# The flake's package sets the variable, since it installs the script alone.
+host_files=${CI_RUNNER_HOST_FILES:-$(dirname "$self")/ci-runner-host.d}
+host=$(jq --raw-output .host "$config_file")
+account=$(jq --raw-output .onepassword_account "$config_file")
+
+# All the keys are read before the host is touched.
+mapfile -t references < <(jq --raw-output '.entities[].private_key' "$config_file")
+keys=()
+for i in "${!references[@]}"; do
+  key=$(op read --account "$account" "${references[i]}" </dev/null) ||
+    die "could not read the private key of entities[$i] from 1Password"
+  [[ $key == "-----BEGIN "*"PRIVATE KEY-----"*"-----END "*"PRIVATE KEY-----" ]] ||
+    die "what 1Password holds for entities[$i] is not a private key in PEM form"
+  keys+=("$key")
+done
+
+# Prints the configuration with each key in place of its reference. printf is part of bash, so
+# no other process sees a key among its arguments.
+payload() {
+  local key
+  for key in "${keys[@]}"; do
+    printf '%s\n' "$key" | jq --raw-input --slurp .
+  done | jq --slurp --slurpfile config "$config_file" '. as $keys | $config[0]
+    | {places, cpus, memory_gib, disk_gb: (.disk_gb // 25), scale_set,
+      entities: (.entities | to_entries | map(.value + {private_key: $keys[.key]}))}'
+}
+
+on_host() {
+  ssh -p 937 -o ConnectTimeout=15 -o ServerAliveInterval=30 "kamal@$host" "$1"
+}
+
+# Not under /run, which is mounted noexec.
+remote=/var/lib/ci-runner/source
+tar --create --directory "$host_files" . |
+  on_host "sudo rm -rf $remote && sudo install -d -m 700 $remote &&
+    sudo tar --extract --directory $remote --no-same-owner" ||
+  die "could not copy the host's files to $host"
+payload | on_host "sudo $remote/converge" || die "the host was not brought up to date"

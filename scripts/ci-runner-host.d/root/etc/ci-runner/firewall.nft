@@ -1,0 +1,94 @@
+#!/usr/sbin/nft -f
+# What a job may reach: the internet and, on the host, DNS, DHCP, GARM and the image cache. No
+# private or link-local address (Hetzner's metadata is one) and no other job. The host reaches
+# no private address either. Hetzner's firewall limits what enters the host from outside.
+#
+# These rules live in their own table beside the ones Incus writes for its bridge: a packet
+# passes only when both let it.
+
+table inet ci_runner
+delete table inet ci_runner
+
+table inet ci_runner {
+  set private {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+      192.168.0.0/16
+    }
+  }
+
+  # From a job to the host.
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    iifname != "incusbr0" accept
+    ct state established,related accept
+    udp dport 67 accept
+    ip daddr 10.99.0.1 udp dport 53 accept
+    ip daddr 10.99.0.1 tcp dport { 53, 5000, 9997 } accept
+    drop
+  }
+
+  # From a job to anywhere else. br_netfilter brings the frames between two jobs here too.
+  chain forward {
+    type filter hook forward priority filter - 10; policy accept;
+    iifname != "incusbr0" accept
+    ct state established,related accept
+    meta nfproto ipv6 drop
+    ip saddr != 10.99.0.0/24 drop
+    ip daddr @private drop
+  }
+
+  # From the host. Hetzner's DHCP server has a private address.
+  chain output {
+    type filter hook output priority filter - 10; policy accept;
+    oifname "lo" accept
+    oifname "incusbr0" ip daddr 10.99.0.0/24 accept
+    udp sport 68 udp dport 67 accept
+    ip daddr @private drop
+  }
+}
+
+# Incus drops a frame that carries another job's MAC, but only after the bridge has learned where
+# it came from: the host's answers to that job, GARM's credentials among them, would then go to
+# the sender. These rules run before the bridge learns. The first MAC a port sends from is the
+# port's for good, no other port can take it, and a frame with any other MAC is dropped. No job is
+# older than the seven days an entry lasts, and the entries of a job that ended match no later one,
+# because the kernel does not repeat an interface's index until the host reboots. LLDP and its like
+# skip these rules; garm.service covers those. Loading this file again empties the sets, and each
+# port is bound anew by its next frame, so update a host while no job runs.
+table bridge ci_runner
+delete table bridge ci_runner
+
+table bridge ci_runner {
+  set bound {
+    typeof iif . ether saddr
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  set ports {
+    typeof iif
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  set macs {
+    typeof ether saddr
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  chain prerouting {
+    type filter hook prerouting priority filter; policy accept;
+    iif . ether saddr @bound accept
+    iif @ports drop
+    ether saddr @macs drop
+    add @bound { iif . ether saddr } add @macs { ether saddr } add @ports { iif } accept
+    drop
+  }
+}

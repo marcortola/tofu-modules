@@ -1,0 +1,12 @@
+# Docker Hub's images, cached for the jobs. The registry forgets what nobody pulled for a week,
+# and limit-cache bounds what a week can hold.
+version: 0.1
+storage:
+  filesystem:
+    rootdirectory: /var/lib/docker-registry
+  delete:
+    enabled: true
+http:
+  addr: 10.99.0.1:5000
+proxy:
+  remoteurl: https://registry-1.docker.io

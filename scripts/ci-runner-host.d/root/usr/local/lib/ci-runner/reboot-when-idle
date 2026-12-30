@@ -1,0 +1,37 @@
+#!/bin/bash
+# Reboots the host without cutting a job: every scale set stops taking jobs, which then wait on
+# GitHub, and the host reboots once the last container is gone. GARM removes the container of a
+# finished job up to five minutes later. After the limit it gives up with an error and without
+# rebooting. ci-runner-resume.service lets the scale sets take jobs again in both cases.
+set -euo pipefail
+# shellcheck source=scripts/ci-runner-host.d/root/usr/local/lib/ci-runner/garm-api
+. /usr/local/lib/ci-runner/garm-api
+
+limit_minutes=90
+
+# Whether a job runs or the job image is being built. Not knowing is never taken for idle.
+busy() {
+  local containers image
+  containers=$(incus list --project runners --format csv --columns n) || exit 1
+  image=$(systemctl show --property ActiveState --value ci-runner-image.service) || exit 1
+  [[ -n $containers || $image == activating ]]
+}
+
+# A run of ci-runner-host ends first, and none starts until the reboot.
+exec 9>/run/lock/ci-runner-host
+flock 9
+SECONDS=0
+
+garm_login
+garm_get /scalesets | jq '.[] | select(.enabled) | .id' | while read -r id; do
+  echo '{"enabled": false}' | garm_send PUT "/scalesets/$id" >/dev/null
+done
+
+while busy; do
+  if ((SECONDS >= limit_minutes * 60)); then
+    echo "still busy after $limit_minutes minutes; not rebooting" >&2
+    exit 1
+  fi
+  sleep 15
+done
+systemctl reboot

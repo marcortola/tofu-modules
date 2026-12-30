@@ -1,0 +1,380 @@
+#!/bin/bash
+# The host's half of ci-runner-host: brings this server to the state of the configuration on
+# standard input and prints what it changed. The workstation's half copies this directory to the
+# host and runs this file as root; nothing else calls it.
+#
+# The input is the configuration file with each private key in place of its reference. The keys
+# stay in this shell's memory and in pipes, never in an argument, a file or the output; GARM
+# keeps them in its database, encrypted with a passphrase only root can read.
+#
+# Each step looks at the host first and only then acts, so a run that was cut off is completed by
+# the next one.
+set -euo pipefail
+
+case $- in
+  *x*)
+    echo "ci-runner-host: refusing to run with xtrace on" >&2
+    exit 1
+    ;;
+esac
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+# shellcheck source=scripts/ci-runner-host.d/report
+. "$here/report"
+# shellcheck source=scripts/ci-runner-host.d/root/usr/local/lib/ci-runner/garm-api
+. "$here/root/usr/local/lib/ci-runner/garm-api"
+# shellcheck source=scripts/ci-runner-host.d/github
+. "$here/github"
+
+settings=/etc/ci-runner
+state=/var/lib/ci-runner
+pool_device=/dev/disk/by-partlabel/ci-runner-incus
+kernel_package=linux-image-cloud-amd64
+
+# --- Files and services ---
+
+# put_file <source> <destination> <mode>: installs the file when its content or mode differs.
+put_file() {
+  if ! cmp --silent "$1" "$2" || [[ $(stat --format %a "$2") != "$3" ]]; then
+    install -D --mode "$3" "$1" "$2"
+    changed "$2"
+  fi
+}
+
+put_tree() {
+  local file mode
+  while IFS= read -r -d '' file; do
+    mode=644
+    [[ ! -x $file ]] || mode=755
+    put_file "$file" "${file#"$here/root"}" "$mode"
+  done < <(find "$here/root" -type f -print0 | sort --zero-terminated)
+}
+
+# keep_running <unit> <file>...: enables the unit, starts it when it is down, and restarts it
+# when a file it reads is newer than its start.
+keep_running() {
+  local unit=$1 started file action=
+  shift
+  systemctl enable --quiet "$unit"
+  started=$(systemctl show --timestamp=unix --property ActiveEnterTimestamp --value "$unit")
+  if ! systemctl is-active --quiet "$unit"; then
+    action=start
+  else
+    for file in "$@"; do
+      (($(stat --format %Y "$file") <= ${started#@})) || action=restart
+    done
+  fi
+  if [[ -n $action ]]; then
+    systemctl "$action" "$unit"
+    changed "$unit (${action}ed)"
+  fi
+}
+
+# --- Packages ---
+
+install_packages() {
+  local package releases missing=() packages=(
+    apparmor curl dnsmasq-base docker-registry incus jq lvm2 nftables thin-provisioning-tools
+    unattended-upgrades xz-utils
+  )
+  # Hetzner's image may already know backports, and apt refuses a second entry signed otherwise.
+  # shellcheck disable=SC2016 # apt-get expands the field.
+  releases=$(apt-get indextargets --format '$(RELEASE)')
+  if ! grep --quiet --line-regexp trixie-backports <<<"$releases"; then
+    cat >/etc/apt/sources.list.d/ci-runner-backports.sources <<'SOURCES'
+Types: deb
+URIs: http://deb.debian.org/debian
+Suites: trixie-backports
+Components: main
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+SOURCES
+    changed /etc/apt/sources.list.d/ci-runner-backports.sources
+  fi
+
+  for package in "${packages[@]}"; do
+    package_version "$package" >/dev/null || missing+=("$package")
+  done
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    apt_get update
+    apt_get install "${missing[@]}"
+    changed "packages ${missing[*]}"
+  fi
+}
+
+# The kernel is the only wall between jobs, and backports carries a newer one than Debian 13.
+# unattended-upgrades keeps it current from there.
+install_kernel() {
+  [[ $(package_version "$kernel_package") != *~bpo* ]] || return 0
+  apt_get update
+  apt_get install --target-release trixie-backports "$kernel_package"
+  changed "package $kernel_package from backports"
+  kernel_installed=yes
+}
+
+apt_get() {
+  DEBIAN_FRONTEND=noninteractive apt-get --quiet=2 --assume-yes \
+    --option DPkg::Lock::Timeout=600 "$@" >/dev/null
+}
+
+# Prints the installed version of a package; fails when it is not installed.
+package_version() {
+  local status version
+  read -r status version < <(dpkg-query --show \
+    --showformat '${db:Status-Abbrev} ${Version}\n' "$1" 2>/dev/null) || return 1
+  [[ $status == ii ]] && echo "$version"
+}
+
+# install_program <name> <url> <sha256> <directory>: installs the program a release archive holds
+# when the one in place came from another archive.
+install_program() {
+  local stamp=$state/programs/$1
+  if [[ -x $4/$1 && -f $stamp && $(<"$stamp") == "$3" ]]; then
+    return
+  fi
+  curl --fail --silent --show-error --location --retry 3 --output "$work/$1.tgz" "$2"
+  echo "$3  $work/$1.tgz" | sha256sum --check --quiet ||
+    die "the archive of $1 does not have the expected checksum"
+  tar --extract --gzip --file "$work/$1.tgz" --directory "$work" --no-same-owner "$1"
+  install -D --mode 755 "$work/$1" "$4/$1"
+  install -d --mode 700 "$state/programs"
+  echo "$3" >"$stamp"
+  changed "$4/$1"
+}
+
+# --- Incus ---
+
+set_up_incus() {
+  local places=$1 cpus=$2 memory_gib=$3 disk_gb=$4 pool_gb memory_kib profile
+
+  [[ -b $pool_device ]] ||
+    die "the disk has no partition for Incus; see cloud-init's log on the host"
+  # Room beside the jobs' disks for the image, the one being built and the containers that
+  # build and test it.
+  pool_gb=$(($(blockdev --getsize64 "$(readlink --canonicalize "$pool_device")") / 1000000000))
+  ((places * disk_gb + 20 <= pool_gb)) ||
+    die "$places places of $disk_gb GB and 20 GB for images do not fit the pool of $pool_gb GB"
+  memory_kib=$(awk '/^MemTotal/ {print $2}' /proc/meminfo)
+  (((places * memory_gib + 1) * 1024 * 1024 <= memory_kib)) ||
+    die "$places places of $memory_gib GiB and 1 GiB for the host do not fit the memory of $((memory_kib / 1024)) MiB"
+
+  # LVM gives each container a file system of its own size. A btrfs quota, the alternative, is
+  # one Incus's documentation says a container can escape.
+  if ! incus storage show default >/dev/null 2>&1; then
+    incus storage create default lvm source="$pool_device" \
+      volume.size="${disk_gb}GB" --quiet </dev/null
+    changed "Incus storage pool"
+  fi
+  set_incus "storage pool" "/1.0/storage-pools/default" volume.size "${disk_gb}GB" \
+    storage default
+
+  if ! incus network show incusbr0 >/dev/null 2>&1; then
+    incus network create incusbr0 ipv4.address=10.99.0.1/24 ipv4.nat=true ipv6.address=none \
+      --quiet </dev/null
+    changed "Incus network"
+  fi
+
+  # The jobs' containers live in their own project, whose limit is the host's number of places,
+  # shared by every scale set. Images and profiles stay in the default project, where the job
+  # image is built.
+  if ! incus project show runners >/dev/null 2>&1; then
+    incus project create runners --config features.images=false --config features.profiles=false \
+      --config limits.virtual-machines=0 --quiet </dev/null
+    changed "Incus project"
+  fi
+  set_incus "limit of simultaneous jobs" /1.0/projects/runners limits.containers "$places" \
+    project runners
+
+  profile=$(jq --null-input --sort-keys --arg cpus "$cpus" --arg memory "${memory_gib}GiB" \
+    --arg disk "${disk_gb}GB" '{
+      name: "ci",
+      description: "A CI job",
+      config: {
+        "boot.autostart": "false",
+        "limits.cpu": $cpus,
+        "limits.memory": $memory,
+        "limits.processes": "20000",
+        "security.idmap.isolated": "true",
+        "security.nesting": "true",
+        "security.syscalls.intercept.mknod": "true",
+        "security.syscalls.intercept.setxattr": "true"
+      },
+      devices: {
+        root: {type: "disk", path: "/", pool: "default", size: $disk},
+        # Isolation keeps two jobs from talking to each other; filtering keeps a job from taking
+        # over the IP address of another.
+        eth0: {
+          type: "nic", name: "eth0", network: "incusbr0",
+          "security.ipv4_filtering": "true",
+          "security.port_isolation": "true"
+        }
+      }
+    }')
+  incus profile show ci >/dev/null 2>&1 || incus profile create ci --quiet </dev/null
+  if [[ $(incus query /1.0/profiles/ci |
+    jq --sort-keys '{name, description, config, devices}') != "$profile" ]]; then
+    incus profile edit ci <<<"$profile"
+    changed "Incus profile of the jobs"
+  fi
+}
+
+# set_incus <description> <API path> <key> <value> <incus subcommand> <name>
+set_incus() {
+  if [[ $(incus query "$2" | jq --raw-output --arg key "$3" '.config[$key]') != "$4" ]]; then
+    incus "$5" set "$6" "$3=$4"
+    changed "$1: $4"
+  fi
+}
+
+build_image() {
+  local recipe
+  recipe=$(sha256sum "$here/root/usr/local/lib/ci-runner/job-image" | cut --delimiter ' ' --fields 1)
+  if ! incus image list --format json | jq --exit-status --arg recipe "$recipe" \
+    'any(.[]; .properties["ci-runner.recipe"] == $recipe and any(.aliases[]; .name == "ci-runner"))' \
+    >/dev/null; then
+    echo "building the job image, which takes about ten minutes"
+    systemctl start ci-runner-image.service ||
+      die "the job image was not built; see journalctl --unit ci-runner-image on the host"
+    changed "job image"
+  fi
+}
+
+# --- GARM ---
+
+# make_secret <file> <content>: writes a file only root can read, the first time only. GARM wants
+# upper case, lower case, digits and symbols in a password.
+make_secret() {
+  if [[ ! -s $settings/$1 ]]; then
+    (umask 077 && printf '%s' "$2" >"$settings/$1")
+    changed "$settings/$1"
+  fi
+}
+
+set_up_garm() {
+  install_program garm \
+    https://github.com/cloudbase/garm/releases/download/v0.2.2/garm-linux-amd64.tgz \
+    43daaa4f76af2749beaf962778b031ee5b68f773fdea8c4108548eac1ecd3538 /usr/local/bin
+  install_program garm-provider-incus \
+    https://github.com/cloudbase/garm-provider-incus/releases/download/v0.1.6/garm-provider-incus-linux-amd64.tgz \
+    cffc18c62fe6a909703680671b8a92870c1ee67ee72a5054b9ecee23eadf75f1 /usr/local/lib/ci-runner
+
+  if ! id garm >/dev/null 2>&1; then
+    useradd --system --no-create-home --home-dir /var/lib/garm --shell /usr/sbin/nologin \
+      --groups incus-admin garm
+    changed "user garm"
+  fi
+
+  make_secret garm-passphrase "$(random 32)"
+  make_secret garm-jwt-secret "$(random 48)"
+  make_secret garm-admin-password "Aa1!$(random 28)"
+  cat >"$work/garm.toml" <<TOML
+[default]
+enable_webhook_management = false
+
+[logging]
+enable_log_streamer = false
+log_format = "text"
+log_level = "info"
+
+[metrics]
+enable = false
+
+[jwt_auth]
+secret = "$(<$settings/garm-jwt-secret)"
+time_to_live = "48h"
+
+[apiserver]
+bind = "10.99.0.1"
+port = 9997
+use_tls = false
+
+[apiserver.webui]
+enable = false
+
+[database]
+backend = "sqlite3"
+passphrase = "$(<$settings/garm-passphrase)"
+
+[database.sqlite3]
+db_file = "/var/lib/garm/garm.db"
+
+[[provider]]
+name = "incus"
+description = "This host"
+provider_type = "external"
+
+[provider.external]
+provider_executable = "/usr/local/lib/ci-runner/run-provider"
+config_file = "$settings/provider.toml"
+TOML
+  put_file "$work/garm.toml" "$settings/garm.toml" 600
+  keep_running garm.service /etc/systemd/system/garm.service "$settings/garm.toml" \
+    "$settings/provider.toml" /usr/local/bin/garm /usr/local/lib/ci-runner/garm-provider-incus
+
+  if [[ $(garm_status) == 409 ]]; then
+    jq --raw-input '{username: "admin", email: "admin@localhost.local",
+      full_name: "ci-runner-host", password: .}' "$settings/garm-admin-password" |
+      garm_send POST /first-run >/dev/null
+    changed "GARM's administrator"
+  fi
+  garm_login
+
+  # The addresses a job's container calls while it starts.
+  local urls='{"metadata_url": "http://10.99.0.1:9997/api/v1/metadata",
+    "callback_url": "http://10.99.0.1:9997/api/v1/callbacks"}'
+  if ! garm_get /controller | jq --exit-status --argjson urls "$urls" 'contains($urls)' >/dev/null; then
+    garm_send PUT /controller <<<"$urls" >/dev/null
+    changed "GARM's addresses"
+  fi
+}
+
+# --- The run ---
+
+config=$(cat)
+[[ $EUID -eq 0 ]] || die "must run as root"
+# The reboot holds the same lock, so ask about it first to say which of the two is at work.
+case $(systemctl show --property ActiveState --value ci-runner-reboot.service) in
+  activating) die "the host is waiting for its jobs to end so it can reboot; run this again later" ;;
+esac
+exec 9>/run/lock/ci-runner-host
+flock --nonblock 9 || die "another run is at work on this host"
+
+# Root's alone and in memory, since GARM's secrets pass through it, and through the temporary
+# files bash writes here documents to.
+work=$(mktemp --directory /run/ci-runner-host.XXXXXX)
+trap 'rm -rf "$work"' EXIT
+export TMPDIR=$work
+install -d --mode 755 "$settings"
+install -d --mode 700 "$state"
+
+kernel_installed=
+install_packages
+put_tree
+systemctl daemon-reload
+systemd-tmpfiles --create ci-runner.conf
+modprobe --all br_netfilter overlay
+sysctl --quiet --load /etc/sysctl.d/90-ci-runner.conf
+keep_running ci-runner-firewall.service /etc/systemd/system/ci-runner-firewall.service \
+  "$settings/firewall.nft"
+
+# Incus looks for AppArmor only when it starts, and one that started without it confines no job.
+keep_running incus.service /var/lib/dpkg/info/apparmor.list
+# shellcheck disable=SC2046 # Four numbers, one argument each.
+set_up_incus $(printf '%s' "$config" | jq '.places, .cpus, .memory_gib, .disk_gb')
+keep_running docker-registry.service "$settings/registry.yml" \
+  /etc/systemd/system/docker-registry.service.d/ci-runner.conf
+build_image
+set_up_garm
+
+converge_github "$config" "$state/credentials"
+
+systemctl enable --quiet ci-runner-resume.service
+keep_running ci-runner-image.timer /etc/systemd/system/ci-runner-image.timer
+keep_running ci-runner-reboot.timer /etc/systemd/system/ci-runner-reboot.timer
+keep_running ci-runner-cache.timer /etc/systemd/system/ci-runner-cache.timer
+
+install_kernel
+report_changes
+if [[ -n $kernel_installed ]]; then
+  systemctl start --no-block ci-runner-reboot.service
+  echo "the host reboots into its new kernel once no job runs"
+fi

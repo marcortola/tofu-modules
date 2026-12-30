@@ -1,0 +1,14 @@
+#!/bin/bash
+# Empties the image cache when it passes its limit; the jobs then pull from Docker Hub again. It
+# runs every minute, so the system partition also has to hold what the jobs pull in that minute.
+set -euo pipefail
+
+limit_bytes=15000000000
+cache=/var/lib/docker-registry
+
+used=$(du --summarize --bytes "$cache" | cut --fields 1)
+((used > limit_bytes)) || exit 0
+echo "the cache holds $used bytes, more than $limit_bytes; emptying it"
+systemctl stop docker-registry.service
+rm -rf "$cache/docker" "$cache/scheduler-state.json"
+systemctl start docker-registry.service

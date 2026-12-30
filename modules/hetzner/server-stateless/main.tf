@@ -4,6 +4,8 @@ locals {
     ssh_authorized_key             = var.ssh_key_resource.public_key
     additional_ssh_authorized_keys = var.additional_ssh_authorized_keys
     audit_ssh_public_key           = var.audit_ssh_public_key
+    install_docker                 = true
+    ntp_package                    = "ntp"
   })
 
   # enable_web_ports = false omits 80 and 443 and ignores web_source_ips, so the
