@@ -15,12 +15,12 @@ variables {
   zone = "example.com"
 }
 
-run "bot_settings_block_ai_bots_with_fight_mode_off" {
+run "bot_settings_block_ai_bots_with_fight_mode_and_managed_robots_txt_off" {
   command = plan
 
   assert {
-    condition     = cloudflare_bot_management.zone.ai_bots_protection == "block" && cloudflare_bot_management.zone.fight_mode == false
-    error_message = "By default the module must block AI bots and keep Bot Fight Mode off."
+    condition     = cloudflare_bot_management.zone.ai_bots_protection == "block" && cloudflare_bot_management.zone.fight_mode == false && cloudflare_bot_management.zone.is_robots_txt_managed == false
+    error_message = "By default the module must block AI bots and keep Bot Fight Mode and managed robots.txt off."
   }
 }
 
@@ -28,13 +28,14 @@ run "bot_settings_follow_their_inputs" {
   command = plan
 
   variables {
-    ai_bots_protection = "disabled"
-    fight_mode         = true
+    ai_bots_protection    = "disabled"
+    fight_mode            = true
+    is_robots_txt_managed = true
   }
 
   assert {
-    condition     = cloudflare_bot_management.zone.ai_bots_protection == "disabled" && cloudflare_bot_management.zone.fight_mode == true
-    error_message = "ai_bots_protection and fight_mode must reach the zone's bot settings."
+    condition     = cloudflare_bot_management.zone.ai_bots_protection == "disabled" && cloudflare_bot_management.zone.fight_mode == true && cloudflare_bot_management.zone.is_robots_txt_managed == true
+    error_message = "ai_bots_protection, fight_mode and is_robots_txt_managed must reach the zone's bot settings."
   }
 }
 
