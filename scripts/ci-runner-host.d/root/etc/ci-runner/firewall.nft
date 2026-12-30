@@ -56,7 +56,8 @@ table inet ci_runner {
 # port's for good, no other port can take it, and a frame with any other MAC is dropped. No job is
 # older than the seven days an entry lasts, and the entries of a job that ended match no later one,
 # because the kernel does not repeat an interface's index until the host reboots. LLDP and its like
-# skip these rules; garm.service covers those.
+# skip these rules; garm.service covers those. Loading this file again empties the sets, and each
+# port is bound anew by its next frame, so update a host while no job runs.
 table bridge ci_runner
 delete table bridge ci_runner
 

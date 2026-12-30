@@ -1362,7 +1362,7 @@ ends. Inside, a job has its own Docker, Nix, Node, yarn, pnpm and PHP, and `sudo
 internet and, on the host, DNS, GARM and a cache of Docker Hub's images: no private or link-local
 address, so not Hetzner's metadata either, and no other job. On the network the jobs share, each
 one's port is isolated from the others' and lets out only what carries the job's own MAC and IP
-address, so a job can neither take over another's address nor receive what the host sends to it.
+address, so a job cannot take over another's address.
 A container that restarts loses the network: a job cannot come back under another address.
 
 > [!WARNING]
@@ -1392,9 +1392,13 @@ organization's or repository's runner settings.
 
 **Sizes.** The jobs' disks plus 20 GB for the images have to fit the server's disk minus 40 GB, and
 the jobs' memory plus 1 GiB for the host the server's memory; the script refuses a configuration
-that does not. A changed limit applies to the jobs that start after it. Each job can have
-20,000 processes and the host about 8,000 per GiB of its memory: on a server with less than 2.5 GiB
-for each place, hostile jobs can together leave the host unable to start a process until they end.
+that does not. The weekly build of the image uses one more job's memory while it runs. Each job can
+have 20,000 processes and the host about 8,000 per GiB of its memory: on a server with less than
+2.5 GiB for each place, hostile jobs can together leave the host unable to start a process until
+they end.
+
+**Changing the limits.** A changed CPU or memory limit applies at once, to running jobs too, so
+lower it while none runs. The script cannot lower `places` below the jobs running at that moment.
 
 **The first job.** GitHub's first list of runner downloads for a repository just added can come
 empty. GARM asks again after two minutes, so that repository's first job may wait that long.
