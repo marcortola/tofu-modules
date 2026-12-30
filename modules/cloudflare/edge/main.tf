@@ -225,12 +225,14 @@ resource "cloudflare_ruleset" "managed" {
 # provider deletes no bot setting, so destroying this resource changes nothing on the zone.
 # `ignore_changes` leaves the settings it lists to the dashboard: provider v4 read back every
 # setting the API returns, such as `enable_js`, which a Free zone cannot turn off, and planned
-# to unset it. In v5 the settings a plan can still flip are `is_robots_txt_managed` and
-# `ai_bots_migration_opt_out`, which default to `false`.
+# to unset it. In v5 the provider defaults `is_robots_txt_managed` and `ai_bots_migration_opt_out`
+# to `false` and sends that on create, so a zone that has managed robots.txt on keeps it only
+# through `is_robots_txt_managed`; a plan still turns `ai_bots_migration_opt_out` back off.
 resource "cloudflare_bot_management" "zone" {
-  zone_id            = data.cloudflare_zone.zone.id
-  ai_bots_protection = var.ai_bots_protection
-  fight_mode         = var.fight_mode
+  zone_id               = data.cloudflare_zone.zone.id
+  ai_bots_protection    = var.ai_bots_protection
+  fight_mode            = var.fight_mode
+  is_robots_txt_managed = var.is_robots_txt_managed
 
   lifecycle {
     ignore_changes = [

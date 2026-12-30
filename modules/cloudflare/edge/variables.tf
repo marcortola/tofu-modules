@@ -210,6 +210,12 @@ variable "fight_mode" {
   default     = false
 }
 
+variable "is_robots_txt_managed" {
+  description = "Cloudflare's managed robots.txt, which prepends its AI crawler lines to the origin's robots.txt. Off by default, the provider's default."
+  type        = bool
+  default     = false
+}
+
 variable "manage_ssl" {
   description = "Set the zone's SSL mode to Full (strict). Turn it off for a zone whose SSL setting another root manages."
   type        = bool
