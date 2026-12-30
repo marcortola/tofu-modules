@@ -211,7 +211,7 @@ variable "fight_mode" {
 }
 
 variable "is_robots_txt_managed" {
-  description = "Cloudflare's managed robots.txt, which prepends its AI crawler lines to the origin's robots.txt. Off by default, the provider's default."
+  description = "Cloudflare's managed robots.txt: its AI crawler directives ahead of the origin's robots.txt, or in its place when the origin has none. Off by default, the provider's default: false turns a zone's managed robots.txt off."
   type        = bool
   default     = false
 }

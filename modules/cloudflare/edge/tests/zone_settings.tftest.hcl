@@ -15,7 +15,7 @@ variables {
   zone = "example.com"
 }
 
-run "bot_settings_block_ai_bots_with_fight_mode_off" {
+run "bot_settings_block_ai_bots_with_fight_mode_and_managed_robots_txt_off" {
   command = plan
 
   assert {

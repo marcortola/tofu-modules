@@ -220,9 +220,10 @@ resource "cloudflare_ruleset" "managed" {
   ]
 }
 
-# The zone's bot settings: Cloudflare's rule against AI scrapers and crawlers, and Bot Fight
-# Mode, off by default since no rule can skip it and it challenges scripted API clients. The
-# provider deletes no bot setting, so destroying this resource changes nothing on the zone.
+# The zone's bot settings: Cloudflare's rule against AI scrapers and crawlers, Bot Fight Mode,
+# off by default since no rule can skip it and it challenges scripted API clients, and the
+# managed robots.txt. The provider deletes no bot setting, so destroying this resource changes
+# nothing on the zone.
 # `ignore_changes` leaves the settings it lists to the dashboard: provider v4 read back every
 # setting the API returns, such as `enable_js`, which a Free zone cannot turn off, and planned
 # to unset it. In v5 the provider defaults `is_robots_txt_managed` and `ai_bots_migration_opt_out`
