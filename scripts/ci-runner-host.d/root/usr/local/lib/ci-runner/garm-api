@@ -1,0 +1,49 @@
+# shellcheck shell=bash
+# Calls to GARM's API, sourced by the scripts that need them. The password and the token reach
+# curl through pipes, never its arguments.
+
+garm_url=http://10.99.0.1:9997/api/v1
+garm_password_file=/etc/ci-runner/garm-admin-password
+garm_token=
+
+# garm_curl <args>...: curl with this session's token. An error status fails, with GARM's
+# message on standard error.
+garm_curl() {
+  local body
+  body=$(curl --silent --show-error --fail-with-body --max-time 120 \
+    --config <(printf 'header = "Authorization: Bearer %s"\n' "$garm_token") \
+    --header 'Content-Type: application/json' "$@") || {
+    printf 'GARM: %s\n' "$body" >&2
+    return 1
+  }
+  printf '%s\n' "$body"
+}
+
+garm_get() {
+  garm_curl "$garm_url$1"
+}
+
+# garm_send POST|PUT <path>: sends the JSON on standard input.
+garm_send() {
+  garm_curl --request "$1" --data-binary @- "$garm_url$2"
+}
+
+garm_delete() {
+  garm_curl --request DELETE "$garm_url$1"
+}
+
+# Prints the status of an unauthenticated call: 409 before GARM has an administrator, 401 after.
+# Waits for GARM to start listening.
+garm_status() {
+  curl --silent --output /dev/null --write-out '%{http_code}' \
+    --retry 30 --retry-delay 2 --retry-connrefused --max-time 90 "$garm_url/controller"
+}
+
+garm_login() {
+  [[ $(garm_status) == 401 ]] || {
+    echo "GARM is not ready" >&2
+    return 1
+  }
+  garm_token=$(jq --raw-input '{username: "admin", password: .}' "$garm_password_file" |
+    garm_send POST /auth/login | jq --raw-output .token)
+}

@@ -1,0 +1,51 @@
+#!/usr/sbin/nft -f
+# What a job may reach: the internet and, on the host, DNS, DHCP, GARM and the image cache. No
+# private or link-local address (Hetzner's metadata is one) and no other job. The host reaches
+# no private address either. Hetzner's firewall limits what enters the host from outside.
+#
+# These rules live in their own table beside the ones Incus writes for its bridge: a packet
+# passes only when both let it.
+
+table inet ci_runner
+delete table inet ci_runner
+
+table inet ci_runner {
+  set private {
+    type ipv4_addr
+    flags interval
+    elements = {
+      0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+      192.168.0.0/16
+    }
+  }
+
+  # From a job to the host.
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    iifname != "incusbr0" accept
+    ct state established,related accept
+    udp dport 67 accept
+    ip daddr 10.99.0.1 udp dport 53 accept
+    ip daddr 10.99.0.1 tcp dport { 53, 5000, 9997 } accept
+    drop
+  }
+
+  # From a job to anywhere else. br_netfilter brings the frames between two jobs here too.
+  chain forward {
+    type filter hook forward priority filter - 10; policy accept;
+    iifname != "incusbr0" accept
+    ct state established,related accept
+    meta nfproto ipv6 drop
+    ip saddr != 10.99.0.0/24 drop
+    ip daddr @private drop
+  }
+
+  # From the host. Hetzner's DHCP server has a private address.
+  chain output {
+    type filter hook output priority filter - 10; policy accept;
+    oifname "lo" accept
+    oifname "incusbr0" ip daddr 10.99.0.0/24 accept
+    udp sport 68 udp dport 67 accept
+    ip daddr @private drop
+  }
+}

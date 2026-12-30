@@ -1,0 +1,17 @@
+[Unit]
+Description=Firewall of the CI jobs
+DefaultDependencies=no
+# Cloud-init reads the server's metadata, a link-local address, before the network is up; the
+# firewall closes that address right after it.
+After=cloud-init-local.service systemd-modules-load.service
+Before=network-pre.target shutdown.target
+Wants=network-pre.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft --file /etc/ci-runner/firewall.nft
+
+[Install]
+WantedBy=multi-user.target

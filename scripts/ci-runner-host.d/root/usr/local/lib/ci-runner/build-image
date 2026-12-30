@@ -1,0 +1,59 @@
+#!/bin/bash
+# Builds the image the jobs start from and puts it in place of the current one once a container
+# started from it has run Docker and Nix. Any failure leaves the current image as it is.
+set -euo pipefail
+
+lib=/usr/local/lib/ci-runner
+image=ci-runner
+candidate=ci-runner-candidate
+builder=ci-runner-build
+tester=ci-runner-test
+
+clean_up() {
+  local name
+  for name in "$builder" "$tester"; do
+    ! incus info "$name" >/dev/null 2>&1 || incus delete --force "$name"
+  done
+  ! incus image info "$candidate" >/dev/null 2>&1 || incus image delete "$candidate"
+}
+
+# run_inside <container> <script>
+run_inside() {
+  incus file push --quiet --mode 0755 "$2" "$1/root/script"
+  incus exec "$1" -- /root/script
+  incus exec "$1" -- rm /root/script
+}
+
+# Prints the fingerprint an alias points to, or nothing.
+fingerprint() {
+  incus image list --format json |
+    jq --raw-output --arg alias "$1" '.[] | select(any(.aliases[]; .name == $alias)) | .fingerprint'
+}
+
+clean_up
+trap clean_up EXIT
+
+incus launch --quiet images:ubuntu/24.04/cloud "$builder" --profile ci </dev/null
+incus exec "$builder" -- cloud-init status --wait >/dev/null
+run_inside "$builder" "$lib/job-image"
+incus stop "$builder"
+incus publish --quiet "$builder" --alias "$candidate" --compression zstd \
+  "ci-runner.recipe=$(sha256sum "$lib/job-image" | cut --delimiter ' ' --fields 1)"
+incus delete "$builder"
+
+incus launch --quiet "$candidate" "$tester" --profile ci </dev/null
+incus exec "$tester" -- cloud-init status --wait >/dev/null
+run_inside "$tester" "$lib/check-image"
+incus delete --force "$tester"
+
+old=$(fingerprint "$image")
+new=$(fingerprint "$candidate")
+if [[ -n $old ]]; then
+  # One request, so a job always finds an image.
+  incus query --request PUT --data "{\"target\": \"$new\"}" "/1.0/images/aliases/$image"
+else
+  incus image alias create "$image" "$new"
+fi
+incus image alias delete "$candidate"
+[[ -z $old || $old == "$new" ]] || incus image delete "$old"
+echo "the jobs now start from image ${new:0:12}"

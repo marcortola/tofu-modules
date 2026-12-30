@@ -1,0 +1,22 @@
+# shellcheck shell=bash
+# What a run says: each change as it is made, and whether there was any. Sourced by converge.
+
+changes=0
+
+die() {
+  echo "ci-runner-host: $*" >&2
+  exit 1
+}
+
+changed() {
+  echo "changed: $*"
+  changes=$((changes + 1))
+}
+
+report_changes() {
+  if ((changes == 0)); then
+    echo "no changes"
+  else
+    echo "changes made: $changes"
+  fi
+}

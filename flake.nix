@@ -45,23 +45,46 @@
         ];
         text = builtins.readFile ./scripts/tofu-local;
       };
+
+      # ssh and op come from the caller's PATH: ssh is the operator's own, with its keys and
+      # known hosts, and op the 1Password CLI wired to the desktop app.
+      ci-runner-host = pkgs.writeShellApplication {
+        name = "ci-runner-host";
+        runtimeInputs = with pkgs; [
+          coreutils
+          gnutar
+          jq
+        ];
+        runtimeEnv.CI_RUNNER_HOST_FILES = "${./scripts/ci-runner-host.d}";
+        text = builtins.readFile ./scripts/ci-runner-host;
+      };
     in
     {
       devShells.${system}.default = pkgs.mkShell {
         packages = tools;
       };
 
-      packages.${system}.tofu-local = tofu-local;
+      packages.${system} = {
+        inherit ci-runner-host tofu-local;
+      };
 
-      apps.${system}.tofu-local = {
-        type = "app";
-        program = "${tofu-local}/bin/tofu-local";
-        meta.description = "Run tofu plan or apply in a root with credentials from 1Password";
+      apps.${system} = {
+        ci-runner-host = {
+          type = "app";
+          program = "${ci-runner-host}/bin/ci-runner-host";
+          meta.description = "Install or update a host of ephemeral GitHub Actions runners";
+        };
+
+        tofu-local = {
+          type = "app";
+          program = "${tofu-local}/bin/tofu-local";
+          meta.description = "Run tofu plan or apply in a root with credentials from 1Password";
+        };
       };
 
       checks.${system} = {
-        # Builds the app, which runs shellcheck on the script.
-        inherit tofu-local;
+        # Builds the apps, which runs shellcheck on each script.
+        inherit ci-runner-host tofu-local;
 
         dev-shell-tools =
           pkgs.runCommand "dev-shell-tools"

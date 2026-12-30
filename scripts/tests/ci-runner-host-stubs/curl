@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Stub curl: GARM's API over the state in STUB_HOST/garm.json, with the refusals GARM has for
+# removals in the wrong order. STUB_HOST/job-running gives every scale set a running job, and
+# STUB_HOST/github-refuses makes GitHub refuse to remove a scale set.
+# shellcheck disable=SC2016 # jq expands $body, $id and $name.
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$STUB_LOG/curl.argv"
+db=$STUB_HOST/garm.json
+[[ -e $db ]] || echo '{"next": 1, "credentials": [], "organizations": [], "repositories": [], "sets": []}' >"$db"
+
+method=GET body='' path=${*: -1}
+path=${path#http://10.99.0.1:9997/api/v1}
+while [[ $# -gt 1 ]]; do
+  case $1 in
+    --request) method=$2 && shift ;;
+    --data-binary) body=$(cat) && shift ;;
+    --write-out)
+      printf 401
+      exit 0
+      ;;
+    --config) grep -q '^header = "Authorization: Bearer' "$2" && shift ;;
+  esac
+  shift
+done
+if [[ $method != GET && $path != /auth/login ]]; then
+  echo "$method $path" >>"$STUB_LOG/writes"
+fi
+
+refuse() {
+  printf '{"error": "%s"}\n' "$1"
+  exit 22
+}
+
+# update <jq filter>: the filter sees the request as $body, the ID in the path as $id.
+update() {
+  local new
+  new=$(printf '%s' "$body" | jq --slurpfile db "$db" --arg id "${id:-}" \
+    ". as \$body | \$db[0] | $1")
+  printf '%s\n' "$new" >"$db"
+}
+
+query() {
+  jq --arg id "${id:-}" "$1" "$db"
+}
+
+IFS=/ read -r _ first second third _ <<<"${path%%\?*}"
+case "$method $path" in
+  'POST /auth/login')
+    echo '{"token": "stub-token"}'
+    ;;
+  'GET /github/credentials') query .credentials ;;
+  'POST /github/credentials')
+    update '.credentials += [$body + {id: .next}] | .next += 1'
+    ;;
+  'PUT /github/credentials/'*)
+    id=$third
+    update '(.credentials[] | select(.id == ($id | tonumber))) += $body'
+    ;;
+  'DELETE /github/credentials/'*)
+    id=$third
+    [[ $(query '(.credentials[] | select(.id == ($id | tonumber)) | .name) as $name
+      | any((.organizations + .repositories)[]; .credentials_name == $name)') == false ]] ||
+      refuse "credentials in use"
+    body=null update '.credentials |= map(select(.id != ($id | tonumber)))'
+    ;;
+  'GET /organizations' | 'GET /repositories') query ".$first" ;;
+  'POST /organizations' | 'POST /repositories')
+    [[ $(jq --raw-output .webhook_secret <<<"$body") != null ]] || refuse "missing secret"
+    update ".$first += [\$body + {id: \"entity-\\(.next)\"}] | .next += 1"
+    query ".${first}[-1]"
+    ;;
+  'DELETE /organizations/'* | 'DELETE /repositories/'*)
+    id=$second
+    [[ $(query 'any(.sets[]; .entity == $id)') == false ]] || refuse "entity has scale sets"
+    body=null update ".$first |= map(select(.id != \$id))"
+    ;;
+  GET\ */scalesets)
+    id=$second
+    query '.sets | map(select(.entity == $id))'
+    ;;
+  POST\ */scalesets)
+    id=$second
+    update '.sets += [$body + {id: .next, entity: $id}] | .next += 1'
+    ;;
+  'GET /scalesets/'*/instances)
+    if [[ -e $STUB_HOST/job-running ]]; then echo '[{"name": "garm-1"}]'; else echo '[]'; fi
+    ;;
+  'PUT /scalesets/'*)
+    id=$second
+    update '(.sets[] | select(.id == ($id | tonumber))) += $body'
+    ;;
+  'DELETE /scalesets/'*)
+    id=$second
+    [[ $(query '.sets[] | select(.id == ($id | tonumber)) | .enabled') == false ]] ||
+      refuse "scale set is enabled"
+    [[ ! -e $STUB_HOST/job-running ]] || refuse "scale set has runners"
+    [[ ! -e $STUB_HOST/github-refuses || $path == *'?bypassGHErrors=true' ]] ||
+      refuse "error deleting scale set from github"
+    body=null update '.sets |= map(select(.id != ($id | tonumber)))'
+    ;;
+  *)
+    refuse "unexpected $method $path"
+    ;;
+esac

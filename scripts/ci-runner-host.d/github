@@ -1,0 +1,156 @@
+# shellcheck shell=bash
+# Brings GARM to the GitHub entities of the configuration: one App per owner, and one scale set
+# in each organization or repository. Sourced by converge, after report and garm-api.
+#
+# The configuration holds the private keys, so it is only ever passed to jq and curl by printf
+# and pipes.
+
+# find_id <path> <jq filter> <args>...: prints the ID of the matching object, or nothing.
+find_id() {
+  local path=$1 filter=$2
+  shift 2
+  garm_get "$path" | jq --raw-output "$@" ".[]? | select($filter) | .id"
+}
+
+# One GitHub App per owner, named after it. The digest of what was sent tells a replaced key.
+converge_credentials() {
+  local owner=$1 app digest id file=$digests/$1
+  app=$(printf '%s' "$config" | jq --arg owner "$owner" '.entities[]
+    | select((.organization // .account) == $owner)
+    | {app_id, installation_id, private_key_bytes: (.private_key | @base64)}')
+  digest=$(printf '%s' "$app" | sha256sum | cut --delimiter ' ' --fields 1)
+  # shellcheck disable=SC2016 # jq expands $owner.
+  id=$(find_id /github/credentials '.name == $owner' --arg owner "$owner")
+  if [[ -z $id ]]; then
+    printf '%s' "$app" | jq --arg owner "$owner" '{name: $owner, description: "ci-runner-host",
+      endpoint: "github.com", auth_type: "app", app: .}' |
+      garm_send POST /github/credentials >/dev/null
+    changed "GitHub App of $owner added"
+  elif [[ ! -f $file || $(<"$file") != "$digest" ]]; then
+    printf '%s' "$app" | jq '{app: .}' | garm_send PUT "/github/credentials/$id" >/dev/null
+    changed "GitHub App of $owner replaced"
+  else
+    return 0
+  fi
+  install -d --mode 700 "$digests"
+  echo "$digest" >"$file"
+}
+
+# converge_entity organizations|repositories <owner> <repository or empty>
+converge_entity() {
+  local path=$1 owner=$2 repository=$3 label=$2${3:+/$3} id current
+  id=$(find_entity "$@")
+  if [[ -z $id ]]; then
+    # GARM wants a webhook secret, which scale sets do not use.
+    id=$(jq --null-input --arg owner "$owner" --arg repository "$repository" \
+      --arg secret "$(random 32)" '{credentials_name: $owner, webhook_secret: $secret}
+        + if $repository == "" then {name: $owner} else {owner: $owner, name: $repository} end' |
+      garm_send POST "/$path" | jq --raw-output .id)
+    changed "$label added"
+  fi
+
+  current=$(garm_get "/$path/$id/scalesets" |
+    jq --compact-output --arg name "$scale_set" '[.[]? | select(.name == $name)][0]')
+  if [[ $current == null ]]; then
+    jq --null-input --arg name "$scale_set" --argjson places "$places" '{
+      name: $name, provider_name: "incus", image: "ci-runner", flavor: "ci",
+      os_type: "linux", os_arch: "amd64", enabled: true,
+      min_idle_runners: 0, max_runners: $places,
+      extra_specs: {disable_updates: true}
+    }' | garm_send POST "/$path/$id/scalesets" >/dev/null
+    changed "scale set $scale_set of $label added"
+  elif ! jq --exit-status --argjson places "$places" \
+    '.enabled == true and .max_runners == $places' <<<"$current" >/dev/null; then
+    jq --null-input --argjson places "$places" '{enabled: true, max_runners: $places}' |
+      garm_send PUT "/scalesets/$(jq .id <<<"$current")" >/dev/null
+    changed "scale set $scale_set of $label updated"
+  fi
+}
+
+# shellcheck disable=SC2016 # jq expands $owner and $name.
+find_entity() {
+  if [[ $1 == organizations ]]; then
+    find_id /organizations '.name == $owner' --arg owner "$2"
+  else
+    find_id /repositories '.owner == $owner and .name == $name' --arg owner "$2" --arg name "$3"
+  fi
+}
+
+lines() {
+  [[ -z $1 ]] || printf '%s\n' "$1"
+}
+
+# remove_scale_sets <path of the entity> <label> <name to keep or empty>: a set takes no more jobs
+# at once and goes when its last one ends. GARM clears a finished job up to five minutes later,
+# which is what the wait is for.
+remove_scale_sets() {
+  local label=$2 id name deadline found
+  found=$(garm_get "$1/scalesets" |
+    jq --raw-output --arg keep "$3" '.[]? | select(.name != $keep) | [.id, .name] | @tsv')
+  while IFS=$'\t' read -r id name; do
+    echo '{"enabled": false}' | garm_send PUT "/scalesets/$id" >/dev/null
+    deadline=$((SECONDS + 600))
+    until garm_get "/scalesets/$id/instances" | jq --exit-status 'length == 0' >/dev/null; do
+      ((SECONDS < deadline)) ||
+        die "$label still runs a job; it takes no new ones, and the next run removes it"
+      sleep 10
+    done
+    # GitHub refuses the removal once the App lost its access, and GARM's side still has to go.
+    garm_delete "/scalesets/$id" >/dev/null || {
+      garm_delete "/scalesets/$id?bypassGHErrors=true" >/dev/null
+      echo "ci-runner-host: warning: GitHub may still list scale set $name of $label" >&2
+    }
+    changed "scale set $name of $label removed"
+  done < <(lines "$found")
+}
+
+# Removes what GARM holds and the configuration does not: scale sets under another name,
+# organizations and repositories with theirs, then the Apps nothing uses.
+remove_leftovers() {
+  local path id label owner found
+  for path in organizations repositories; do
+    found=$(garm_get "/$path" |
+      jq --raw-output '.[]? | [.id, if .owner then "\(.owner)/\(.name)" else .name end] | @tsv')
+    while IFS=$'\t' read -r id label; do
+      if grep --quiet --fixed-strings --line-regexp "$path/$label" <<<"$wanted"; then
+        remove_scale_sets "/$path/$id" "$label" "$scale_set"
+      else
+        remove_scale_sets "/$path/$id" "$label" ""
+        garm_delete "/$path/$id" >/dev/null
+        changed "$label removed"
+      fi
+    done < <(lines "$found")
+  done
+  found=$(garm_get /github/credentials | jq --raw-output '.[]? | [.id, .name] | @tsv')
+  while IFS=$'\t' read -r id owner; do
+    grep --quiet --fixed-strings --line-regexp "$owner" <<<"$owners" || {
+      garm_delete "/github/credentials/$id" >/dev/null
+      rm -f "$digests/$owner"
+      changed "GitHub App of $owner removed"
+    }
+  done < <(lines "$found")
+}
+
+random() {
+  head --bytes 256 /dev/urandom | base64 --wrap 0 | tr --delete '+/=' | head --bytes "$1"
+}
+
+# converge_github <configuration> <directory of digests>. Removal comes last, so a job that still
+# runs delays nothing else.
+converge_github() {
+  local config=$1 digests=$2 places scale_set owners wanted path owner repository
+  places=$(printf '%s' "$config" | jq .places)
+  scale_set=$(printf '%s' "$config" | jq --raw-output .scale_set)
+  owners=$(printf '%s' "$config" | jq --raw-output '.entities[] | .organization // .account')
+  wanted=$(printf '%s' "$config" | jq --raw-output '.entities[] |
+    if .organization then "organizations/\(.organization)"
+    else "repositories/\(.account)/\(.repositories[])" end')
+
+  while read -r owner; do
+    converge_credentials "$owner"
+  done < <(lines "$owners")
+  while IFS=/ read -r path owner repository; do
+    converge_entity "$path" "$owner" "$repository"
+  done < <(lines "$wanted")
+  remove_leftovers
+}

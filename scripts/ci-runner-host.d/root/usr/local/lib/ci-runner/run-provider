@@ -1,0 +1,11 @@
+#!/bin/bash
+# What GARM calls to manage containers: garm-provider-incus, creating one container at a time.
+# Incus counts a project's containers before it adds the new one, so the jobs of one push, all
+# created together, would pass the host's limit.
+set -euo pipefail
+
+provider=$(dirname "$0")/garm-provider-incus
+if [[ ${GARM_COMMAND-} == CreateInstance ]]; then
+  exec flock --no-fork "$provider" "$provider" "$@"
+fi
+exec "$provider" "$@"

@@ -1,0 +1,113 @@
+#!/bin/bash
+# Turns an Ubuntu 24.04 container into the image of the CI jobs. Runs as root inside it. The
+# packages come from signed repositories, and every other download is checked against the digest
+# written here. Only the GitHub runner is taken in its latest version, since GitHub refuses old
+# ones, and checked against the digest its release publishes.
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+
+yarn_version=1.22.22
+yarn_sha256=c17d3797fb9a9115bf375e31bfd30058cac6bc9c3b8807a3d8cb2094794b51ca
+pnpm_version=12.31.0
+pnpm_sha256=0045ff5d89d8c9f0318cf50bf96618817ec78f4a6c1213f5570a714c347f8488
+nix_version=2.36.1
+nix_sha256=f2e2db957cdd61d1553e1080e984044413cf46c714ce06ba2e2cc9b84297e678
+
+work=$(mktemp -d)
+
+# download <url> <sha256> <file name>
+download() {
+  curl --fail --silent --show-error --location --retry 3 --output "$work/$3" "$1"
+  echo "$2  $work/$3" | sha256sum --check --quiet
+}
+
+apt_get() {
+  apt-get --quiet=2 --assume-yes "$@" >/dev/null
+}
+
+# --- Packages ---
+
+apt_get update
+apt_get install ca-certificates curl gnupg software-properties-common
+
+keys=/etc/apt/keyrings
+curl --fail --silent --show-error --location https://download.docker.com/linux/ubuntu/gpg \
+  --output "$keys/docker.asc"
+curl --fail --silent --show-error --location https://deb.nodesource.com/gpgkey/nodesource.gpg.key \
+  --output "$keys/nodesource.asc"
+curl --fail --silent --show-error --location \
+  https://cli.github.com/packages/githubcli-archive-keyring.gpg --output "$keys/github-cli.gpg"
+cat >/etc/apt/sources.list.d/ci-runner.list <<LIST
+deb [signed-by=$keys/docker.asc] https://download.docker.com/linux/ubuntu noble stable
+deb [signed-by=$keys/nodesource.asc] https://deb.nodesource.com/node_22.x nodistro main
+deb [signed-by=$keys/github-cli.gpg] https://cli.github.com/packages stable main
+LIST
+add-apt-repository --yes --no-update ppa:git-core/ppa >/dev/null
+
+# Docker Hub's images come through the host's cache.
+mkdir -p /etc/docker
+cat >/etc/docker/daemon.json <<'JSON'
+{
+  "registry-mirrors": ["http://10.99.0.1:5000"],
+  "insecure-registries": ["10.99.0.1:5000"]
+}
+JSON
+
+packages=(
+  build-essential file git gh iproute2 jq libicu74 make openssh-client postgresql-client procps
+  python3 python3-venv rsync shellcheck sudo unzip wget xz-utils zip zstd
+  docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+  nodejs
+  php-cli php-bcmath php-curl php-gd php-intl php-mbstring php-mysql php-pgsql php-sqlite3
+  php-xml php-zip
+  # What browsers under test render text with.
+  fontconfig fonts-dejavu-core fonts-liberation fonts-noto-color-emoji fonts-urw-base35
+)
+apt_get update
+apt_get install "${packages[@]}"
+
+# --- yarn and pnpm ---
+
+download "https://registry.npmjs.org/yarn/-/yarn-$yarn_version.tgz" "$yarn_sha256" yarn.tgz
+download "https://registry.npmjs.org/pnpm/-/pnpm-$pnpm_version.tgz" "$pnpm_sha256" pnpm.tgz
+npm install --global --silent "$work/yarn.tgz" "$work/pnpm.tgz"
+
+# --- The user of the jobs and the GitHub runner, where GARM looks for them ---
+
+useradd --create-home --shell /bin/bash --groups docker,sudo runner
+echo 'runner ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/runner
+
+release=$(curl --fail --silent --show-error --location \
+  https://api.github.com/repos/actions/runner/releases/latest)
+runner=$(jq --exit-status '.assets[] | select(.name | test("^actions-runner-linux-x64-[0-9.]+\\.tar\\.gz$"))' \
+  <<<"$release")
+digest=$(jq --raw-output .digest <<<"$runner")
+download "$(jq --raw-output .browser_download_url <<<"$runner")" "${digest#sha256:}" runner.tar.gz
+mkdir -p /home/runner/actions-runner /opt/hostedtoolcache
+tar --extract --gzip --file "$work/runner.tar.gz" --directory /home/runner/actions-runner
+/home/runner/actions-runner/bin/installdependencies.sh >/dev/null
+chown -R runner:runner /home/runner /opt/hostedtoolcache
+
+# --- Nix ---
+
+nix=nix-$nix_version-x86_64-linux
+download "https://releases.nixos.org/nix/nix-$nix_version/$nix.tar.xz" "$nix_sha256" nix.tar.xz
+tar --extract --xz --file "$work/nix.tar.xz" --directory "$work"
+cat >"$work/nix.conf" <<'CONF'
+experimental-features = nix-command flakes
+trusted-users = root runner
+CONF
+"$work/$nix/install" --daemon --yes --no-channel-add --nix-extra-conf-file "$work/nix.conf" \
+  >"$work/nix.log" 2>&1 || {
+  cat "$work/nix.log" >&2
+  exit 1
+}
+# The jobs' shells read no profile, so Nix has to be on the default path.
+ln --symbolic /nix/var/nix/profiles/default/bin/* /usr/local/bin/
+
+# --- Leave nothing that belongs to this container ---
+
+rm -rf "$work"
+apt-get clean
+cloud-init clean --logs
+truncate --size 0 /etc/machine-id

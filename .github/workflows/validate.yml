@@ -30,6 +30,7 @@ jobs:
           - hetzner/network
           - hetzner/firewall
           - hetzner/object-storage
+          - hetzner/ci-runner
           - cloudflare/dns
           - cloudflare/auth
           - cloudflare/redirect
@@ -147,18 +148,39 @@ jobs:
       - name: Test
         run: bash scripts/tests/tofu-local.sh
 
+  # ci-runner-host's refusals, installs, updates and removals, against stubbed op and ssh: the
+  # ssh stub runs the host's own GitHub half against a stub of GARM's API.
+  ci-runner-host:
+    name: ci-runner-host
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Shellcheck
+        run: |
+          shellcheck --external-sources scripts/ci-runner-host \
+            scripts/ci-runner-host.d/{converge,github,report} \
+            scripts/ci-runner-host.d/root/usr/local/lib/ci-runner/* \
+            modules/hetzner/ci-runner/cloudinit/partition-disk.sh \
+            scripts/tests/ci-runner-host.sh scripts/tests/ci-runner-host-stubs/*
+
+      - name: Test
+        run: bash scripts/tests/ci-runner-host.sh
+
   # Aggregates the jobs above into one check with a stable name. The matrix legs are named
   # "Validate (cloudflare/dns)" and so on, so they expand and rename as modules are added or
   # renamed and cannot be listed as required status checks on the branch. This job can.
   validate-complete:
-    needs: [validate, example-root, tofu-local]
+    needs: [validate, example-root, tofu-local, ci-runner-host]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every job passed
-        if: needs.validate.result != 'success' || needs.example-root.result != 'success' || needs.tofu-local.result != 'success'
+        if: needs.validate.result != 'success' || needs.example-root.result != 'success' || needs.tofu-local.result != 'success' || needs.ci-runner-host.result != 'success'
         run: |
           echo "validate: ${{ needs.validate.result }}"
           echo "example-root: ${{ needs.example-root.result }}"
           echo "tofu-local: ${{ needs.tofu-local.result }}"
+          echo "ci-runner-host: ${{ needs.ci-runner-host.result }}"
           exit 1

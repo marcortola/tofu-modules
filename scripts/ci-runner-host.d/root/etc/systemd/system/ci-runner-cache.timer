@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the size of the image cache
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

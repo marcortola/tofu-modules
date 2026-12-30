@@ -1,0 +1,8 @@
+[Unit]
+Description=Reboot for updates every night one is needed
+
+[Timer]
+OnCalendar=03:00
+
+[Install]
+WantedBy=timers.target

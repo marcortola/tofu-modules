@@ -1,0 +1,5 @@
+// The kernel is the only wall between jobs, and it comes from backports, which
+// unattended-upgrades leaves out by default. This adds to Debian's own list.
+Unattended-Upgrade::Origins-Pattern {
+  "origin=Debian Backports,codename=${distro_codename}-backports,label=Debian Backports";
+};

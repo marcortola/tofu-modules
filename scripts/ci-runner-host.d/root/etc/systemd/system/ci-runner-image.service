@@ -1,0 +1,10 @@
+[Unit]
+Description=Rebuild the image of the CI jobs
+Wants=incus.service network-online.target
+Requires=ci-runner-firewall.service
+After=incus.service network-online.target ci-runner-firewall.service docker-registry.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ci-runner/build-image
+TimeoutStartSec=1h

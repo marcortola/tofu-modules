@@ -1,0 +1,10 @@
+#!/bin/bash
+# Lets every scale set take jobs: after a reboot, and after reboot-when-idle gave up.
+set -euo pipefail
+# shellcheck source=scripts/ci-runner-host.d/root/usr/local/lib/ci-runner/garm-api
+. /usr/local/lib/ci-runner/garm-api
+
+garm_login
+garm_get /scalesets | jq '.[] | select(.enabled != true) | .id' | while read -r id; do
+  echo '{"enabled": true}' | garm_send PUT "/scalesets/$id" >/dev/null
+done

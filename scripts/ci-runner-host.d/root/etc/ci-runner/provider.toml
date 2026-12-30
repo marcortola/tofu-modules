@@ -1,0 +1,5 @@
+unix_socket_path = "/var/lib/incus/unix.socket"
+include_default_profile = false
+instance_type = "container"
+secure_boot = false
+project_name = "runners"

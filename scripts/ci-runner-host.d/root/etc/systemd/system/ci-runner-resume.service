@@ -1,0 +1,15 @@
+[Unit]
+Description=Let the CI scale sets take jobs again after a reboot
+ConditionPathExists=/etc/ci-runner/garm-admin-password
+Wants=garm.service
+After=garm.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/ci-runner/resume-jobs
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

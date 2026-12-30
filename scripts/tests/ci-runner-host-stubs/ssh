@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Stub ssh: STUB_HOST stands for the host. The copy command unpacks its standard input there.
+# converge brings only GARM up to date, with the host's own code against the stubbed curl; what
+# converge does to the operating system needs a real server.
+set -euo pipefail
+
+printf '%s\n' "$*" >>"$STUB_LOG/ssh.argv"
+[[ ! -e $STUB_LOG/unreachable ]] || exit 255
+case ${*: -1} in
+  *'tar --extract'*)
+    rm -rf "$STUB_HOST/files"
+    mkdir -p "$STUB_HOST/files"
+    tar --extract --directory "$STUB_HOST/files"
+    ;;
+  'sudo /var/lib/ci-runner/source/converge')
+    config=$(cat)
+    cd "$STUB_HOST/files"
+    printf 'stub' >"$STUB_HOST/password"
+    # shellcheck source=/dev/null
+    {
+      . ./report
+      . ./root/usr/local/lib/ci-runner/garm-api
+      . ./github
+    }
+    # shellcheck disable=SC2034 # garm_login reads it.
+    garm_password_file=$STUB_HOST/password
+    garm_login
+    converge_github "$config" "$STUB_HOST/digests"
+    report_changes
+    ;;
+  *)
+    exit 64
+    ;;
+esac

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Stub sleep: the job a removal waits for ends meanwhile.
+set -euo pipefail
+
+echo "$*" >>"$STUB_LOG/sleep.argv"
+rm -f "$STUB_HOST/job-running"
