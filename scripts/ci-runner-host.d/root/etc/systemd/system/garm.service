@@ -13,6 +13,8 @@ User=garm
 # a copy that lives as long as the service.
 LoadCredential=garm.toml:/etc/ci-runner/garm.toml
 ExecStartPre=+/usr/local/lib/ci-runner/delete-stopped-jobs
+# The bridge learns the sender of an LLDP frame before any firewall rule sees it.
+ExecStartPre=+/usr/bin/ip link set dev incusbr0 type bridge no_linklocal_learn 1
 ExecStart=/usr/local/bin/garm --config %d/garm.toml
 Restart=always
 RestartSec=5

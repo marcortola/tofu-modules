@@ -74,8 +74,8 @@ keep_running() {
 
 install_packages() {
   local package releases missing=() packages=(
-    curl docker-registry incus jq lvm2 nftables thin-provisioning-tools unattended-upgrades
-    xz-utils
+    apparmor curl dnsmasq-base docker-registry incus jq lvm2 nftables thin-provisioning-tools
+    unattended-upgrades xz-utils
   )
   # Hetzner's image may already know backports, and apt refuses a second entry signed otherwise.
   # shellcheck disable=SC2016 # apt-get expands the field.
@@ -144,7 +144,7 @@ install_program() {
 # --- Incus ---
 
 set_up_incus() {
-  local places=$1 cpus=$2 memory_gib=$3 disk_gb=$4 pool_gb profile
+  local places=$1 cpus=$2 memory_gib=$3 disk_gb=$4 pool_gb memory_kib profile
 
   [[ -b $pool_device ]] ||
     die "the disk has no partition for Incus; see cloud-init's log on the host"
@@ -153,6 +153,9 @@ set_up_incus() {
   pool_gb=$(($(blockdev --getsize64 "$(readlink --canonicalize "$pool_device")") / 1000000000))
   ((places * disk_gb + 20 <= pool_gb)) ||
     die "$places places of $disk_gb GB and 20 GB for images do not fit the pool of $pool_gb GB"
+  memory_kib=$(awk '/^MemTotal/ {print $2}' /proc/meminfo)
+  (((places * memory_gib + 1) * 1024 * 1024 <= memory_kib)) ||
+    die "$places places of $memory_gib GiB and 1 GiB for the host do not fit the memory of $((memory_kib / 1024)) MiB"
 
   # LVM gives each container a file system of its own size. A btrfs quota, the alternative, is
   # one Incus's documentation says a container can escape.
@@ -353,6 +356,8 @@ sysctl --quiet --load /etc/sysctl.d/90-ci-runner.conf
 keep_running ci-runner-firewall.service /etc/systemd/system/ci-runner-firewall.service \
   "$settings/firewall.nft"
 
+# Incus looks for AppArmor only when it starts, and one that started without it confines no job.
+keep_running incus.service /var/lib/dpkg/info/apparmor.list
 # shellcheck disable=SC2046 # Four numbers, one argument each.
 set_up_incus $(printf '%s' "$config" | jq '.places, .cpus, .memory_gib, .disk_gb')
 keep_running docker-registry.service "$settings/registry.yml" \

@@ -500,16 +500,18 @@ module "ci_runner" {
 
 **How first boot splits the disk:** cloud-init runs
 [partition-disk.sh](modules/hetzner/ci-runner/cloudinit/partition-disk.sh), with cloud-init's own
-growth of the system partition turned off. The script grows the system partition to 40 GB and
-makes the rest of the disk one empty partition, labelled `ci-runner-incus`, which
-`ci-runner-host` gives to Incus as an LVM storage pool. Each job's container gets a file system of
-a fixed size in that pool, so a job that fills its disk stops alone.
+growth of the system partition turned off. The script makes the system partition 40 GB and the
+rest of the disk one empty partition, labelled `ci-runner-incus`, which `ci-runner-host` gives to
+Incus as an LVM storage pool. Each job's container gets a file system of a fixed size in that
+pool, so a job that fills its disk stops alone. Hetzner's image grows the system partition over
+the whole disk before cloud-init starts, but not its file system, so the script can still shrink
+the partition back to 40 GB.
 
-**Why it is safe to run again:** cloud-init runs the script on every boot. It only ever grows the
-system partition into free space and adds a partition in free space; it never shrinks, moves or
-formats one. It looks for the label first, so a disk already split is left as it is, and a first
-boot cut halfway is completed by the next. When the system partition is already larger than
-40 GB, it changes nothing and says so in cloud-init's log, and `ci-runner-host` refuses the server.
+**Why it is safe to run again:** cloud-init runs the script on every boot. It never shrinks a file
+system, and never moves or formats a partition. It looks for the label first, so a disk already
+split is left as it is, and a first boot cut halfway is completed by the next. When the system's
+file system is already larger than 40 GB, it changes nothing and says so in cloud-init's log, and
+`ci-runner-host` refuses the server.
 
 ---
 
@@ -1306,7 +1308,7 @@ change it prints `no changes`. `ssh` and `op` come from the caller's `PATH`, and
 {
   "host": "203.0.113.20",
   "onepassword_account": "acme.1password.com",
-  "places": 4,
+  "places": 3,
   "cpus": 4,
   "memory_gib": 2,
   "disk_gb": 25,
@@ -1360,7 +1362,8 @@ ends. Inside, a job has its own Docker, Nix, Node, yarn, pnpm and PHP, and `sudo
 internet and, on the host, DNS, GARM and a cache of Docker Hub's images: no private or link-local
 address, so not Hetzner's metadata either, and no other job. On the network the jobs share, each
 one's port is isolated from the others' and lets out only what carries the job's own MAC and IP
-address, so a job cannot take over another's IP address.
+address, so a job can neither take over another's address nor receive what the host sends to it.
+A container that restarts loses the network: a job cannot come back under another address.
 
 > [!WARNING]
 > Containers share the host's kernel, so a job that breaks out of its container reaches the other
@@ -1387,6 +1390,11 @@ Before destroying a server, run the command with `"entities": []`; otherwise Git
 scale sets, and a new host cannot create them under the same name until each is deleted in the
 organization's or repository's runner settings.
 
-**Sizes.** The jobs' disks plus 20 GB for the images have to fit the server's disk minus 40 GB,
-and the script refuses a configuration that does not. A changed limit applies to the jobs that
-start after it.
+**Sizes.** The jobs' disks plus 20 GB for the images have to fit the server's disk minus 40 GB, and
+the jobs' memory plus 1 GiB for the host the server's memory; the script refuses a configuration
+that does not. A changed limit applies to the jobs that start after it. Each job can have
+20,000 processes and the host about 8,000 per GiB of its memory: on a server with less than 2.5 GiB
+for each place, hostile jobs can together leave the host unable to start a process until they end.
+
+**The first job.** GitHub's first list of runner downloads for a repository just added can come
+empty. GARM asks again after two minutes, so that repository's first job may wait that long.

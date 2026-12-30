@@ -49,3 +49,45 @@ table inet ci_runner {
     ip daddr @private drop
   }
 }
+
+# Incus drops a frame that carries another job's MAC, but only after the bridge has learned where
+# it came from: the host's answers to that job, GARM's credentials among them, would then go to
+# the sender. These rules run before the bridge learns. The first MAC a port sends from is the
+# port's for good, no other port can take it, and a frame with any other MAC is dropped. No job is
+# older than the seven days an entry lasts, and the entries of a job that ended match no later one,
+# because the kernel does not repeat an interface's index until the host reboots. LLDP and its like
+# skip these rules; garm.service covers those.
+table bridge ci_runner
+delete table bridge ci_runner
+
+table bridge ci_runner {
+  set bound {
+    typeof iif . ether saddr
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  set ports {
+    typeof iif
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  set macs {
+    typeof ether saddr
+    size 65535
+    flags dynamic,timeout
+    timeout 7d
+  }
+
+  chain prerouting {
+    type filter hook prerouting priority filter; policy accept;
+    iif . ether saddr @bound accept
+    iif @ports drop
+    ether saddr @macs drop
+    add @bound { iif . ether saddr } add @macs { ether saddr } add @ports { iif } accept
+    drop
+  }
+}
