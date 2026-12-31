@@ -685,9 +685,14 @@ Subdomain options:
 - `name` (required): Subdomain name
 - `auth` (optional, default: true): Enable HTTP Basic Auth
 - `noindex` (optional, default: true): Add X-Robots-Tag noindex header
+- `key` (optional, default: the entry's list index, v3.6.0 or later): Key of the entry's route in the state
 
 **Notes:**
 
+- Each route is keyed by its entry's list index unless the entry sets `key`, so removing an entry shifts every
+  later entry onto another route, and the plan rewrites each of their patterns. To remove one, give every later
+  entry its old index as `key` (the fourth of five leaving: `key = "4"` on the fifth); the plan then destroys only
+  the removed entry's route. Each key must differ from every other entry's key or index.
 - Three worker scripts are deployed based on auth/noindex combinations. Each handles a request in this order:
   1. A path starting with `/.well-known/` goes to the origin over http or https, with no auth, no redirect and no
      `X-Robots-Tag`. This keeps ACME HTTP-01 issuance and renewal working when the origin obtains its own certificate,

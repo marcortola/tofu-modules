@@ -67,3 +67,45 @@ run "scripts_and_routes_keep_their_v2_names_and_keys" {
     error_message = "The basic-auth Workers must keep both credentials as secret_text bindings, sorted by name."
   }
 }
+
+run "an_entry_key_keeps_a_route_when_an_earlier_entry_leaves" {
+  command = plan
+
+  variables {
+    protected_subdomains = [
+      { name = "staging" },
+      { name = "preview", auth = false, key = "2" },
+    ]
+  }
+
+  assert {
+    condition = { for key, route in cloudflare_workers_route.http_basic_auth_catch_all_route : key => route.pattern } == {
+      "0" = "staging.example.com/*"
+      "2" = "preview.example.com/*"
+    }
+    error_message = "An entry's key must replace its list index as its route's key, and an entry without one keep its index."
+  }
+}
+
+run "a_key_repeating_another_entrys_index_is_refused" {
+  command = plan
+
+  variables {
+    protected_subdomains = [
+      { name = "staging" },
+      { name = "preview", key = "0" },
+    ]
+  }
+
+  expect_failures = [var.protected_subdomains]
+}
+
+run "an_empty_key_is_refused" {
+  command = plan
+
+  variables {
+    protected_subdomains = [{ name = "staging", key = " " }]
+  }
+
+  expect_failures = [var.protected_subdomains]
+}

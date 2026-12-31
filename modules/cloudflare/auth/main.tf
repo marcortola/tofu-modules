@@ -56,12 +56,14 @@ resource "cloudflare_workers_script" "noindex_only_worker_script" {
   content     = file("${path.module}/cf-workers/noindex-only-worker.js")
 }
 
-# Routes stay keyed by list index, as in v2.0.0, so their state upgrades in place.
+# Routes stay keyed by list index, as in v2.0.0, so their state upgrades in place. An entry's key
+# replaces its index, so a caller removing an earlier entry keeps each later route's key, and the
+# plan destroys only the removed entry's route instead of rewriting every route after it.
 resource "cloudflare_workers_route" "http_basic_auth_catch_all_route" {
   zone_id = data.cloudflare_zone.zone.id
 
   for_each = {
-    for index, subdomain_definition in var.protected_subdomains : index => subdomain_definition
+    for index, subdomain_definition in var.protected_subdomains : coalesce(subdomain_definition.key, tostring(index)) => subdomain_definition
   }
 
   pattern = "${each.value.name}.${var.zone}/*"

@@ -28,10 +28,23 @@ variable "shared_auth_password" {
 }
 
 variable "protected_subdomains" {
-  description = "An array of subdomains to protect"
+  description = "An array of subdomains to protect. Each route is keyed by its entry's key, which defaults to the entry's list index; set key to an entry's previous index to keep its route when an entry before it leaves the list."
   type = list(object({
     name    = string
     auth    = optional(bool, true)
     noindex = optional(bool, true)
+    key     = optional(string)
   }))
+
+  validation {
+    condition     = alltrue([for subdomain in var.protected_subdomains : subdomain.key == null ? true : length(trimspace(subdomain.key)) > 0])
+    error_message = "A protected subdomain's key must not be empty."
+  }
+
+  validation {
+    condition = length(distinct([
+      for index, subdomain in var.protected_subdomains : coalesce(subdomain.key, tostring(index))
+    ])) == length(var.protected_subdomains)
+    error_message = "Each protected subdomain needs its own route key: an entry without key takes its list index, so a key may not repeat another entry's key or index."
+  }
 }
