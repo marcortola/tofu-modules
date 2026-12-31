@@ -691,8 +691,9 @@ Subdomain options:
 
 - Each route is keyed by its entry's list index unless the entry sets `key`, so removing an entry shifts every
   later entry onto another route, and the plan rewrites each of their patterns. To remove one, give every later
-  entry its old index as `key` (the fourth of five leaving: `key = "4"` on the fifth); the plan then destroys only
-  the removed entry's route. Each key must differ from every other entry's key or index.
+  entry its current route key as `key`, its `key` or, when it sets none, its index (the fourth of five leaving:
+  `key = "4"` on the fifth); the plan then destroys only the removed entry's route. No two entries may share a
+  route key, so an entry appended after keyed ones may need its own `key`. A key holds no whitespace.
 - Three worker scripts are deployed based on auth/noindex combinations. Each handles a request in this order:
   1. A path starting with `/.well-known/` goes to the origin over http or https, with no auth, no redirect and no
      `X-Robots-Tag`. This keeps ACME HTTP-01 issuance and renewal working when the origin obtains its own certificate,
