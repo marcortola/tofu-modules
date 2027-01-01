@@ -26,7 +26,8 @@ Docs checked on 2026-12-10 are listed under [Sources](#sources).
 | R2 "Object Read & Write" token              | the project's state bucket                                  | `tofu-local apply` (operator)      |
 | State passphrase                            | per Cloudflare account: every root whose bucket is in it    | both                               |
 | Provider write tokens (Hetzner, Cloudflare) | the project                                                 | `tofu-local apply`                 |
-| Provider read tokens (Hetzner, Cloudflare)  | the project                                                 | `tofu-local plan`, drift check     |
+| Hetzner read token                          | the project                                                 | `tofu-local plan`, drift check     |
+| Cloudflare read token                       | per Cloudflare account: every project in it                 | `tofu-local plan`, drift check     |
 | GitHub fine-grained write token             | per owner: Environments and Variables write                 | `tofu-local apply`                 |
 | GitHub fine-grained read token              | per owner: Metadata, Contents, Environments, Variables read | `tofu-local plan`, drift check     |
 
@@ -68,6 +69,29 @@ the weekly drift check, are the same for every project, so each Cloudflare accou
 change. It also reads every object in the account: state, which the passphrase decrypts, and
 pgBackRest repositories, which stay encrypted with a cipher the readers do not hold.
 
+**Cloudflare tokens are account-owned.** Every Cloudflare token, a CI token included, is an account
+API token of the Cloudflare account that holds the project's zones, created under Manage account >
+Account API tokens (`https://dash.cloudflare.com/<account id>/api-tokens`), never a user token from
+My Profile > API Tokens. A user token belongs to the login that created it: no other member can see,
+edit, roll or revoke it, and it stops working when that member leaves. An account token is listed for
+the account's Super Administrators and outlives its creator.
+
+- Only a Super Administrator, or a member with the API Token Provisioning permission, creates one.
+- A project's write token names only that project's zones, with the permissions its roots use, so an
+  apply of one project cannot edit another's zones. Account permissions have no such limit: they
+  cover the whole account.
+- One read token per account serves the plans and drift checks of every project in it.
+- `GET /accounts/<account id>/tokens/verify` checks one; `/user/tokens/verify` rejects it.
+- Removing a member revokes no account token, so offboarding rolls each one they could have copied.
+- Cloudflare's compatibility matrix lists the products that accept one (Sources). It marks Turnstile
+  and Super Bot Fight Mode as not supported and has no row for Notifications or zone settings. On
+  2027-01-01 an account token still created and deleted a Turnstile widget and a notification
+  policy, and wrote a zone's bot settings and SSL mode. If Cloudflare starts refusing one of them,
+  the roots that use it fail until that project's token is a user token from the operator's login.
+- Page Rules refuse account tokens (error 1011): use rulesets.
+- A missing write permission shows only when an apply writes, since a plan only reads. Add it to the
+  token, whose value does not change, and apply again.
+
 **GitHub tokens.** A fine-grained personal access token has one resource owner, so each owner
 (user or organisation) whose repositories receive deploy variables gets its own read and write
 token, limited to the repositories involved. Environment variables fall under the "Environments"
@@ -104,8 +128,9 @@ the pair.
    multipart uploads seven days after they start (R2 object lifecycles docs).
 2. **Read & write token** (operator). Permission "Object Read & Write", applied to the
    `<project>-tfstate` bucket only, in its own item.
-3. **Provider tokens** (operator). Hetzner and Cloudflare read and write tokens for the project, and
-   the owner's GitHub read and write tokens if they do not exist yet, each in its own item.
+3. **Provider tokens** (operator). Hetzner read and write tokens and a Cloudflare write token for the
+   project, and, if they do not exist yet, the Cloudflare account's read token and the owner's GitHub
+   read and write tokens, each in its own item.
 4. The operator gives the agent the `op://` references (vault, item, field), never the values.
    The agent writes them into the repository's `.tofu-local.env`.
 
@@ -308,7 +333,7 @@ AWS_ACCESS_KEY_ID="op://Infrastructure/<account> R2 read/access key id"
 AWS_SECRET_ACCESS_KEY="op://Infrastructure/<account> R2 read/secret access key"
 TF_VAR_state_passphrase="op://Infrastructure/<account> state passphrase/password"
 HCLOUD_TOKEN="op://Infrastructure/<project> Hetzner read/credential"
-CLOUDFLARE_API_TOKEN="op://Infrastructure/<project> Cloudflare read/credential"
+CLOUDFLARE_API_TOKEN="op://Infrastructure/<account> Cloudflare read/credential"
 GITHUB_TOKEN="op://Infrastructure/<owner> GitHub read/token"
 
 [apply]
@@ -507,6 +532,8 @@ Checked on 2026-12-10.
   <https://opentofu.org/docs/cli/commands/providers/lock/>
 - Cloudflare R2 API tokens (Admin permissions account-wide, Object permissions per bucket,
   secret shown once, jurisdiction endpoints): <https://developers.cloudflare.com/r2/api/tokens/>
+- Cloudflare account API tokens (who creates one, the compatibility matrix), checked on 2026-12-31:
+  <https://developers.cloudflare.com/fundamentals/api/get-started/account-owned-tokens/>
 - Cloudflare R2 object lifecycles (default rule aborting multipart uploads after seven days):
   <https://developers.cloudflare.com/r2/buckets/object-lifecycles/>
 - Cloudflare R2 data location (jurisdictions, fixed after creation):
