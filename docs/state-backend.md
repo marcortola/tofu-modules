@@ -84,10 +84,11 @@ the account's Super Administrators and outlives its creator.
 - `GET /accounts/<account id>/tokens/verify` checks one; `/user/tokens/verify` rejects it.
 - Removing a member revokes no account token, so offboarding rolls each one they could have copied.
 - Cloudflare's compatibility matrix lists the products that accept one (Sources). It marks Turnstile
-  and Super Bot Fight Mode as not supported and has no row for Notifications or zone settings. On
-  2027-01-01 an account token still created and deleted a Turnstile widget and a notification
-  policy, and wrote a zone's bot settings and SSL mode. If Cloudflare starts refusing one of them,
-  the roots that use it fail until that project's token is a user token from the operator's login.
+  and Super Bot Fight Mode as not supported and has no row for Notifications, Web Analytics, Origin
+  CA certificates or zone settings. On 2027-01-01 an account token still created and deleted a
+  Turnstile widget, a notification policy, a Web Analytics site and an Origin CA certificate, and
+  wrote a zone's bot settings and SSL mode. If Cloudflare starts refusing one of them, the roots
+  that use it fail until that project's token is a user token from the operator's login.
 - Page Rules refuse account tokens (error 1011): use rulesets.
 - A missing write permission shows only when an apply writes, since a plan only reads. Add it to the
   token, whose value does not change, and apply again.
